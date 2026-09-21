@@ -1,0 +1,789 @@
+// Preferences, hotkeys, theme, and the notes document.
+//
+// The notes document is a list of pages. On disk it is plain markdown with
+// pages separated by a line of three dashes and an optional "# " heading, but
+// that is a storage format: the UI only ever deals in pages with a title and
+// a body.
+
+import AppKit
+import Carbon.HIToolbox
+
+// MARK: - Preferences keys
+
+enum PrefKey {
+    static let notesPath = "notesPath"
+    static let paneVisible = "paneVisible"
+    static let showQuickStart = "showQuickStart"
+    static let inspectorCollapsed = "inspectorCollapsed"
+
+    // Pane frame
+    static let hasCustomFrame = "hasCustomFrame"
+    static let frameX = "frameX"
+    static let frameY = "frameY"
+    static let frameW = "frameW"
+    static let frameH = "frameH"
+
+    // Appearance
+    static let background = "paneBackground"
+    static let opacity = "opacity"
+    static let tintColor = "tintColor"
+    static let textColor = "textColor"
+    static let headingColor = "headingColor"
+    static let fontSize = "fontSize"
+    static let minFontSize = "minFontSize"
+    static let autoFit = "autoFit"
+    static let fontDesign = "fontDesign"
+    static let fontWeight = "fontWeight"
+    static let cornerRadius = "cornerRadius"
+    static let padding = "padding"
+    static let lineSpacing = "lineSpacing"
+    static let paraSpacing = "paraSpacing"
+    static let useShadow = "useShadow"
+    static let scrollLines = "scrollLines"
+
+    static func hotKeyCode(_ id: UInt32) -> String { "hk_\(id)_code" }
+    static func hotKeyMods(_ id: UInt32) -> String { "hk_\(id)_mods" }
+}
+
+// MARK: - Hotkeys
+
+enum HotKeyID: UInt32, CaseIterable {
+    case next = 1
+    case prev = 2
+    case toggle = 3
+    case scrollDown = 4
+    case scrollUp = 5
+
+    var label: String {
+        switch self {
+        case .next:       return "Next page"
+        case .prev:       return "Previous page"
+        case .toggle:     return "Show or hide the pane"
+        case .scrollDown: return "Scroll down in page"
+        case .scrollUp:   return "Scroll up in page"
+        }
+    }
+
+    var defaultHotKey: HotKey {
+        let ctrlOpt = UInt32(controlKey | optionKey)
+        switch self {
+        case .next:       return HotKey(keyCode: 124, mods: ctrlOpt) // Right
+        case .prev:       return HotKey(keyCode: 123, mods: ctrlOpt) // Left
+        case .toggle:     return HotKey(keyCode: 4,   mods: ctrlOpt) // H
+        case .scrollDown: return HotKey(keyCode: 125, mods: ctrlOpt) // Down
+        case .scrollUp:   return HotKey(keyCode: 126, mods: ctrlOpt) // Up
+        }
+    }
+
+    static func current(_ id: HotKeyID) -> HotKey {
+        let d = UserDefaults.standard
+        guard d.object(forKey: PrefKey.hotKeyCode(id.rawValue)) != nil else {
+            return id.defaultHotKey
+        }
+        return HotKey(keyCode: UInt32(d.integer(forKey: PrefKey.hotKeyCode(id.rawValue))),
+                      mods: UInt32(d.integer(forKey: PrefKey.hotKeyMods(id.rawValue))))
+    }
+
+    static func store(_ id: HotKeyID, _ hk: HotKey) {
+        let d = UserDefaults.standard
+        d.set(Int(hk.keyCode), forKey: PrefKey.hotKeyCode(id.rawValue))
+        d.set(Int(hk.mods), forKey: PrefKey.hotKeyMods(id.rawValue))
+    }
+}
+
+struct HotKey: Equatable {
+    var keyCode: UInt32
+    var mods: UInt32
+
+    var displayString: String {
+        var s = ""
+        if mods & UInt32(controlKey) != 0 { s += "\u{2303}" }
+        if mods & UInt32(optionKey)  != 0 { s += "\u{2325}" }
+        if mods & UInt32(shiftKey)   != 0 { s += "\u{21E7}" }
+        if mods & UInt32(cmdKey)     != 0 { s += "\u{2318}" }
+        return s + KeyNames.name(for: keyCode)
+    }
+}
+
+enum KeyNames {
+    private static let table: [UInt32: String] = [
+        0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X", 8: "C",
+        9: "V", 11: "B", 12: "Q", 13: "W", 14: "E", 15: "R", 16: "Y", 17: "T",
+        18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 24: "=", 25: "9",
+        26: "7", 27: "-", 28: "8", 29: "0", 30: "]", 31: "O", 32: "U", 33: "[",
+        34: "I", 35: "P", 36: "Return", 37: "L", 38: "J", 39: "'", 40: "K",
+        41: ";", 42: "\\", 43: ",", 44: "/", 45: "N", 46: "M", 47: ".",
+        48: "Tab", 49: "Space", 50: "`", 51: "Delete", 53: "Esc",
+        64: "F17", 79: "F18", 80: "F19", 90: "F20",
+        96: "F5", 97: "F6", 98: "F7", 99: "F3", 100: "F8", 101: "F9",
+        103: "F11", 105: "F13", 106: "F16", 107: "F14", 109: "F10", 111: "F12",
+        113: "F15", 114: "Help", 115: "Home", 116: "Page Up", 117: "Fwd Del",
+        118: "F4", 119: "End", 120: "F2", 121: "Page Down", 122: "F1",
+        123: "\u{2190}", 124: "\u{2192}", 125: "\u{2193}", 126: "\u{2191}",
+    ]
+
+    static func name(for code: UInt32) -> String { table[code] ?? "Key \(code)" }
+
+    /// Function keys are safe to use with no modifier.
+    static func isStandaloneSafe(_ code: UInt32) -> Bool {
+        let fKeys: Set<UInt32> = [96, 97, 98, 99, 100, 101, 103, 105, 106, 107,
+                                  109, 111, 113, 118, 120, 122, 64, 79, 80, 90]
+        return fKeys.contains(code)
+    }
+
+    static func carbonMods(from flags: NSEvent.ModifierFlags) -> UInt32 {
+        var m: UInt32 = 0
+        if flags.contains(.control) { m |= UInt32(controlKey) }
+        if flags.contains(.option)  { m |= UInt32(optionKey) }
+        if flags.contains(.shift)   { m |= UInt32(shiftKey) }
+        if flags.contains(.command) { m |= UInt32(cmdKey) }
+        return m
+    }
+}
+
+/// Top-level C-compatible callback. Must capture nothing.
+private func speakEasyHotKeyHandler(_ callRef: EventHandlerCallRef?,
+                                    _ event: EventRef?,
+                                    _ userData: UnsafeMutableRawPointer?) -> OSStatus {
+    var hkID = EventHotKeyID()
+    let status = GetEventParameter(event,
+                                   EventParamName(kEventParamDirectObject),
+                                   EventParamType(typeEventHotKeyID),
+                                   nil,
+                                   MemoryLayout<EventHotKeyID>.size,
+                                   nil,
+                                   &hkID)
+    if status == noErr {
+        HotKeyManager.shared.handlers[hkID.id]?()
+    }
+    return noErr
+}
+
+/// Carbon hotkeys, used specifically because RegisterEventHotKey needs no
+/// Accessibility permission, unlike an NSEvent global monitor.
+final class HotKeyManager {
+    static let shared = HotKeyManager()
+
+    var handlers: [UInt32: () -> Void] = [:]
+    private var refs: [UInt32: EventHotKeyRef] = [:]
+    private var installed = false
+
+    private init() {}
+
+    func install() {
+        guard !installed else { return }
+        installed = true
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                                 eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(),
+                            speakEasyHotKeyHandler,
+                            1, &spec, nil, nil)
+    }
+
+    @discardableResult
+    func register(id: UInt32, hotKey: HotKey) -> Bool {
+        if let old = refs[id] {
+            UnregisterEventHotKey(old)
+            refs[id] = nil
+        }
+        var ref: EventHotKeyRef?
+        let hkID = EventHotKeyID(signature: OSType(0x53504B59), id: id) // 'SPKY'
+        let status = RegisterEventHotKey(hotKey.keyCode, hotKey.mods, hkID,
+                                        GetApplicationEventTarget(), 0, &ref)
+        if status == noErr, let ref {
+            refs[id] = ref
+            return true
+        }
+        return false
+    }
+}
+
+// MARK: - Fonts and background modes
+
+enum FontDesign: Int, CaseIterable {
+    case system = 0
+    case rounded = 1
+    case monospaced = 2
+    case serif = 3
+
+    var title: String {
+        switch self {
+        case .system:     return "System"
+        case .rounded:    return "Rounded"
+        case .monospaced: return "Monospaced"
+        case .serif:      return "Serif"
+        }
+    }
+
+    private var design: NSFontDescriptor.SystemDesign? {
+        switch self {
+        case .system:     return nil
+        case .rounded:    return .rounded
+        case .monospaced: return .monospaced
+        case .serif:      return .serif
+        }
+    }
+
+    func font(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: weight)
+        guard let d = design,
+              let desc = base.fontDescriptor.withDesign(d),
+              let f = NSFont(descriptor: desc, size: size) else { return base }
+        return f
+    }
+}
+
+enum FontWeightOption: Int, CaseIterable {
+    case regular = 0
+    case medium = 1
+    case semibold = 2
+    case bold = 3
+
+    var title: String {
+        switch self {
+        case .regular:  return "Regular"
+        case .medium:   return "Medium"
+        case .semibold: return "Semibold"
+        case .bold:     return "Bold"
+        }
+    }
+
+    var value: NSFont.Weight {
+        switch self {
+        case .regular:  return .regular
+        case .medium:   return .medium
+        case .semibold: return .semibold
+        case .bold:     return .bold
+        }
+    }
+}
+
+enum PaneBackground: Int, CaseIterable {
+    case glass = 0
+    case blur = 1
+    case solid = 2
+
+    var title: String {
+        switch self {
+        case .glass: return "Liquid Glass"
+        case .blur:  return "Blur"
+        case .solid: return "Solid"
+        }
+    }
+
+    /// Liquid Glass needs macOS 26. Below that it quietly becomes Blur, which
+    /// also samples what is behind the window.
+    var effective: PaneBackground {
+        if self == .glass, !PaneBackground.glassAvailable { return .blur }
+        return self
+    }
+
+    static var glassAvailable: Bool {
+        if #available(macOS 26.0, *) { return true }
+        return false
+    }
+}
+
+// MARK: - Color persistence
+
+extension UserDefaults {
+    func color(forKey key: String, fallback: NSColor) -> NSColor {
+        guard let data = data(forKey: key),
+              let c = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self,
+                                                              from: data) else {
+            return fallback
+        }
+        return c
+    }
+
+    func setColor(_ color: NSColor, forKey key: String) {
+        if let data = try? NSKeyedArchiver.archivedData(withRootObject: color,
+                                                        requiringSecureCoding: true) {
+            set(data, forKey: key)
+        }
+    }
+}
+
+// MARK: - Theme
+
+struct Theme {
+    var background: PaneBackground = .glass
+    var opacity: CGFloat = 1.0
+    /// Tint over glass/blur, or the fill colour in Solid mode.
+    var tint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.28)
+    var text = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.96)
+    var heading = NSColor(srgbRed: 0.48, green: 0.76, blue: 1.0, alpha: 1.0)
+    var fontSize: CGFloat = 17
+    var minFontSize: CGFloat = 11
+    var autoFit = true
+    var design: FontDesign = .system
+    var weight: FontWeightOption = .medium
+    var corner: CGFloat = 18
+    var padding: CGFloat = 18
+    /// Multipliers of the font size, so spacing scales with the text.
+    var lineSpacing: CGFloat = 0.16
+    var paraSpacing: CGFloat = 0.26
+    var useShadow = true
+
+    func bodyFont(size: CGFloat) -> NSFont {
+        design.font(size: size, weight: weight.value)
+    }
+
+    func boldFont(size: CGFloat) -> NSFont {
+        design.font(size: size, weight: weight == .bold ? .heavy : .semibold)
+    }
+
+    func headingFont(size: CGFloat) -> NSFont {
+        design.font(size: size, weight: .bold)
+    }
+
+    static func load() -> Theme {
+        let d = UserDefaults.standard
+        var t = Theme()
+        t.background = PaneBackground(rawValue: d.integer(forKey: PrefKey.background)) ?? .glass
+        t.opacity = CGFloat(d.double(forKey: PrefKey.opacity))
+        t.tint = d.color(forKey: PrefKey.tintColor, fallback: t.tint)
+        t.text = d.color(forKey: PrefKey.textColor, fallback: t.text)
+        t.heading = d.color(forKey: PrefKey.headingColor, fallback: t.heading)
+        t.fontSize = CGFloat(d.double(forKey: PrefKey.fontSize))
+        t.minFontSize = CGFloat(d.double(forKey: PrefKey.minFontSize))
+        t.autoFit = d.bool(forKey: PrefKey.autoFit)
+        t.design = FontDesign(rawValue: d.integer(forKey: PrefKey.fontDesign)) ?? .system
+        t.weight = FontWeightOption(rawValue: d.integer(forKey: PrefKey.fontWeight)) ?? .medium
+        t.corner = CGFloat(d.double(forKey: PrefKey.cornerRadius))
+        t.padding = CGFloat(d.double(forKey: PrefKey.padding))
+        t.lineSpacing = CGFloat(d.double(forKey: PrefKey.lineSpacing))
+        t.paraSpacing = CGFloat(d.double(forKey: PrefKey.paraSpacing))
+        t.useShadow = d.bool(forKey: PrefKey.useShadow)
+        return t
+    }
+
+    func save() {
+        let d = UserDefaults.standard
+        d.set(background.rawValue, forKey: PrefKey.background)
+        d.set(Double(opacity), forKey: PrefKey.opacity)
+        d.setColor(tint, forKey: PrefKey.tintColor)
+        d.setColor(text, forKey: PrefKey.textColor)
+        d.setColor(heading, forKey: PrefKey.headingColor)
+        d.set(Double(fontSize), forKey: PrefKey.fontSize)
+        d.set(Double(minFontSize), forKey: PrefKey.minFontSize)
+        d.set(autoFit, forKey: PrefKey.autoFit)
+        d.set(design.rawValue, forKey: PrefKey.fontDesign)
+        d.set(weight.rawValue, forKey: PrefKey.fontWeight)
+        d.set(Double(corner), forKey: PrefKey.cornerRadius)
+        d.set(Double(padding), forKey: PrefKey.padding)
+        d.set(Double(lineSpacing), forKey: PrefKey.lineSpacing)
+        d.set(Double(paraSpacing), forKey: PrefKey.paraSpacing)
+        d.set(useShadow, forKey: PrefKey.useShadow)
+    }
+
+    static var factoryDefaults: [String: Any] {
+        let t = Theme()
+        var out: [String: Any] = [
+            PrefKey.background: t.background.rawValue,
+            PrefKey.opacity: Double(t.opacity),
+            PrefKey.fontSize: Double(t.fontSize),
+            PrefKey.minFontSize: Double(t.minFontSize),
+            PrefKey.autoFit: t.autoFit,
+            PrefKey.fontDesign: t.design.rawValue,
+            PrefKey.fontWeight: t.weight.rawValue,
+            PrefKey.cornerRadius: Double(t.corner),
+            PrefKey.padding: Double(t.padding),
+            PrefKey.lineSpacing: Double(t.lineSpacing),
+            PrefKey.paraSpacing: Double(t.paraSpacing),
+            PrefKey.useShadow: t.useShadow,
+        ]
+        for (key, color) in [(PrefKey.tintColor, t.tint),
+                             (PrefKey.textColor, t.text),
+                             (PrefKey.headingColor, t.heading)] {
+            if let data = try? NSKeyedArchiver.archivedData(withRootObject: color,
+                                                            requiringSecureCoding: true) {
+                out[key] = data
+            }
+        }
+        return out
+    }
+
+    static var presets: [(name: String, theme: Theme)] {
+        let glass = Theme()
+
+        var dark = Theme()
+        dark.background = .blur
+        dark.tint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.35)
+        dark.corner = 14
+
+        var contrast = Theme()
+        contrast.background = .solid
+        contrast.tint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.96)
+        contrast.text = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        contrast.heading = NSColor(srgbRed: 1.0, green: 0.84, blue: 0.29, alpha: 1)
+        contrast.useShadow = false
+        contrast.weight = .medium
+        contrast.corner = 10
+
+        var minimal = Theme()
+        minimal.background = .solid
+        minimal.tint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0)
+        minimal.text = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        minimal.heading = NSColor(srgbRed: 0.72, green: 0.88, blue: 1.0, alpha: 1)
+        minimal.useShadow = true
+        minimal.weight = .semibold
+        minimal.corner = 0
+        minimal.padding = 10
+
+        return [("Glass", glass), ("Dark blur", dark),
+                ("High contrast", contrast), ("Minimal", minimal)]
+    }
+}
+
+// MARK: - Notes document
+
+final class NotesStore {
+    struct Page: Equatable {
+        var title: String
+        var body: String
+
+        var displayTitle: String {
+            if !title.isEmpty { return title }
+            let firstLine = body.components(separatedBy: .newlines)
+                .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
+            let trimmed = firstLine.trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty ? "Untitled page" : String(trimmed.prefix(48))
+        }
+    }
+
+    private(set) var pages: [Page] = [Page(title: "", body: "")]
+    private(set) var index = 0
+
+    /// Bumped only when the file changed underneath us, so the editor knows to
+    /// reload its fields without fighting the person typing.
+    private(set) var externalRevision = 0
+
+    /// Structure or selection changed: sidebar, pane and chrome should refresh.
+    var onChange: (() -> Void)?
+
+    private var lastStamp: Date?
+    private var lastSize = -1
+    private var watchTimer: Timer?
+    private var saveTimer: Timer?
+
+    var current: Page? { pages.indices.contains(index) ? pages[index] : nil }
+    var upcoming: Page? { pages.indices.contains(index + 1) ? pages[index + 1] : nil }
+
+    var path: String {
+        get { UserDefaults.standard.string(forKey: PrefKey.notesPath) ?? NotesStore.defaultPath }
+        set {
+            saveNow()
+            UserDefaults.standard.set(newValue, forKey: PrefKey.notesPath)
+            lastStamp = nil
+            lastSize = -1
+            index = 0
+            reloadFromDisk()
+        }
+    }
+
+    static var defaultPath: String {
+        (NSHomeDirectory() as NSString).appendingPathComponent("Documents/speaker-notes.md")
+    }
+
+    // MARK: Lifecycle
+
+    func start() {
+        ensureFileExists()
+        reloadFromDisk()
+        watchTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
+            self?.checkForExternalChanges()
+        }
+        watchTimer?.tolerance = 0.4
+    }
+
+    func ensureFileExists() {
+        let p = path
+        guard !FileManager.default.fileExists(atPath: p) else { return }
+        let dir = (p as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try? NotesStore.starterNotes.write(toFile: p, atomically: true, encoding: .utf8)
+    }
+
+    private func checkForExternalChanges() {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let stamp = attrs?[.modificationDate] as? Date
+        let size = (attrs?[.size] as? NSNumber)?.intValue ?? -1
+        guard stamp != lastStamp || size != lastSize else { return }
+        // Do not stomp on edits that have not been flushed yet.
+        guard saveTimer == nil else { return }
+        externalRevision += 1
+        reloadFromDisk()
+    }
+
+    private func recordStamp() {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        lastStamp = attrs?[.modificationDate] as? Date
+        lastSize = (attrs?[.size] as? NSNumber)?.intValue ?? -1
+    }
+
+    func reloadFromDisk() {
+        recordStamp()
+        let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+        pages = NotesStore.parse(text)
+        if pages.isEmpty { pages = [Page(title: "", body: "")] }
+        index = min(max(index, 0), pages.count - 1)
+        onChange?()
+    }
+
+    // MARK: Saving
+
+    private func scheduleSave() {
+        saveTimer?.invalidate()
+        saveTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in
+            self?.saveNow()
+        }
+    }
+
+    func saveNow() {
+        saveTimer?.invalidate()
+        saveTimer = nil
+        ensureFileExists()
+        guard let data = serialize().data(using: .utf8) else { return }
+        do {
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+        } catch {
+            NSLog("SpeakEasy: could not save notes to %@: %@", path, "\(error)")
+            return
+        }
+        // Record our own write so the watcher does not read it back as external.
+        recordStamp()
+    }
+
+    func serialize() -> String {
+        let chunks = pages.map { page -> String in
+            var out = ""
+            if !page.title.isEmpty { out += "# \(page.title)\n\n" }
+            out += page.body
+            return out.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return chunks.joined(separator: "\n\n---\n\n") + "\n"
+    }
+
+    static func parse(_ text: String) -> [Page] {
+        var chunks: [[String]] = []
+        var current: [String] = []
+        for line in text.components(separatedBy: .newlines) {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t == "---" || t == "***" || t == "___" {
+                chunks.append(current)
+                current = []
+            } else {
+                current.append(line)
+            }
+        }
+        chunks.append(current)
+
+        return chunks.compactMap { lines -> Page? in
+            var lines = lines
+            while let f = lines.first, f.trimmingCharacters(in: .whitespaces).isEmpty {
+                lines.removeFirst()
+            }
+            while let l = lines.last, l.trimmingCharacters(in: .whitespaces).isEmpty {
+                lines.removeLast()
+            }
+            guard !lines.isEmpty else { return nil }
+
+            var title = ""
+            if let first = lines.first,
+               first.trimmingCharacters(in: .whitespaces).hasPrefix("#") {
+                var t = first.trimmingCharacters(in: .whitespaces)
+                while t.hasPrefix("#") { t.removeFirst() }
+                title = t.trimmingCharacters(in: .whitespaces)
+                lines.removeFirst()
+                while let f = lines.first, f.trimmingCharacters(in: .whitespaces).isEmpty {
+                    lines.removeFirst()
+                }
+            }
+            return Page(title: title, body: lines.joined(separator: "\n"))
+        }
+    }
+
+    // MARK: Navigation
+    //
+    // Clamped rather than wrapping, and silent: an alert beep mid-demo would be
+    // audible to the audience even though the pane is not visible to them.
+
+    func goToNext() {
+        guard index < pages.count - 1 else { return }
+        index += 1
+        onChange?()
+    }
+
+    func goToPrevious() {
+        guard index > 0 else { return }
+        index -= 1
+        onChange?()
+    }
+
+    func select(_ i: Int) {
+        guard pages.indices.contains(i), i != index else { return }
+        index = i
+        onChange?()
+    }
+
+    // MARK: Editing
+
+    func setTitle(_ title: String, at i: Int) {
+        guard pages.indices.contains(i), pages[i].title != title else { return }
+        pages[i].title = title
+        scheduleSave()
+        onChange?()
+    }
+
+    func setBody(_ body: String, at i: Int) {
+        guard pages.indices.contains(i), pages[i].body != body else { return }
+        pages[i].body = body
+        scheduleSave()
+        onChange?()
+    }
+
+    @discardableResult
+    func addPage(after i: Int) -> Int {
+        let at = min(max(i + 1, 0), pages.count)
+        pages.insert(Page(title: "", body: ""), at: at)
+        index = at
+        scheduleSave()
+        onChange?()
+        return at
+    }
+
+    func deletePage(at i: Int) {
+        guard pages.indices.contains(i) else { return }
+        pages.remove(at: i)
+        if pages.isEmpty { pages = [Page(title: "", body: "")] }
+        index = min(i, pages.count - 1)
+        scheduleSave()
+        onChange?()
+    }
+
+    func movePage(from: Int, to: Int) {
+        guard pages.indices.contains(from) else { return }
+        var target = min(max(to, 0), pages.count)
+        let page = pages[from]
+        let wasSelected = (from == index)
+        pages.remove(at: from)
+        if target > from { target -= 1 }
+        pages.insert(page, at: target)
+        if wasSelected { index = target }
+        index = min(max(index, 0), pages.count - 1)
+        scheduleSave()
+        onChange?()
+    }
+
+    /// Written into a brand new notes file.
+    static let starterNotes = """
+    # Opening
+
+    Thanks for the time. Set up the problem before touching the product.
+
+    ---
+
+    # Walkthrough
+
+    - Start on the dashboard, not the settings page
+    - If it is slow to load, say so before they ask
+    - Numbers: 40% faster, three week rollout
+
+    ---
+
+    # Close
+
+    Ask for the pilot. Two named users, four weeks.
+    """
+}
+
+// MARK: - Rendering
+
+enum Renderer {
+    static func body(_ text: String, size: CGFloat, theme: Theme) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+
+        let bodyFont = theme.bodyFont(size: size)
+        let boldFont = theme.boldFont(size: size)
+
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = size * theme.lineSpacing
+        para.paragraphSpacing = size * theme.paraSpacing
+        para.lineBreakMode = .byWordWrapping
+
+        let bulletPara = NSMutableParagraphStyle()
+        bulletPara.lineSpacing = para.lineSpacing
+        bulletPara.paragraphSpacing = para.paragraphSpacing
+        bulletPara.lineBreakMode = .byWordWrapping
+        bulletPara.headIndent = size * 1.1
+
+        var shared: [NSAttributedString.Key: Any] = [.foregroundColor: theme.text]
+        if theme.useShadow { shared[.shadow] = shadow() }
+
+        let lines = text.components(separatedBy: .newlines)
+        for (i, raw) in lines.enumerated() {
+            var line = raw
+            var style = para
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                line = "\u{2022}  " + String(trimmed.dropFirst(2))
+                style = bulletPara
+            }
+
+            let piece = inlineBold(line, regular: bodyFont, bold: boldFont)
+            var attrs = shared
+            attrs[.paragraphStyle] = style
+            piece.addAttributes(attrs, range: NSRange(location: 0, length: piece.length))
+            out.append(piece)
+            if i < lines.count - 1 {
+                out.append(NSAttributedString(string: "\n"))
+            }
+        }
+        return out
+    }
+
+    /// Single-run string, used for the heading and the next-page peek.
+    static func line(_ s: String, font: NSFont, color: NSColor,
+                     shadow useShadow: Bool,
+                     alignment: NSTextAlignment = .natural) -> NSAttributedString {
+        var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        if useShadow { attrs[.shadow] = shadow() }
+        let para = NSMutableParagraphStyle()
+        para.alignment = alignment
+        para.lineBreakMode = .byTruncatingTail
+        attrs[.paragraphStyle] = para
+        return NSAttributedString(string: s, attributes: attrs)
+    }
+
+    static func shadow() -> NSShadow {
+        let sh = NSShadow()
+        sh.shadowColor = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.85)
+        sh.shadowBlurRadius = 4
+        sh.shadowOffset = NSSize(width: 0, height: -1)
+        return sh
+    }
+
+    /// Very small **bold** parser. Unmatched delimiters stay literal.
+    private static func inlineBold(_ s: String, regular: NSFont,
+                                   bold: NSFont) -> NSMutableAttributedString {
+        let result = NSMutableAttributedString()
+        let parts = s.components(separatedBy: "**")
+        if parts.count < 3 {
+            result.append(NSAttributedString(string: s, attributes: [.font: regular]))
+            return result
+        }
+        let pairsClean = (parts.count % 2) == 1
+        for (i, part) in parts.enumerated() {
+            if !pairsClean {
+                let sep = i == 0 ? "" : "**"
+                result.append(NSAttributedString(string: sep + part,
+                                                attributes: [.font: regular]))
+                continue
+            }
+            let font = (i % 2 == 1) ? bold : regular
+            result.append(NSAttributedString(string: part, attributes: [.font: font]))
+        }
+        return result
+    }
+}

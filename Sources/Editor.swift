@@ -1,0 +1,1017 @@
+// The main window: pages on the left, one page's text in the middle, pane
+// appearance on the right.
+//
+// The window edits one page at a time. The "---" separators in the file are a
+// storage detail and never appear in the interface.
+
+import AppKit
+
+// MARK: - Small shared builders
+
+enum UI {
+    static func symbol(_ name: String, _ description: String = "") -> NSImage {
+        NSImage(systemSymbolName: name, accessibilityDescription: description)
+            ?? NSImage(size: NSSize(width: 15, height: 15))
+    }
+
+    static func label(_ text: String) -> NSTextField {
+        NSTextField(labelWithString: text)
+    }
+
+    static func sectionHeader(_ text: String) -> NSTextField {
+        let l = NSTextField(labelWithString: text)
+        l.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        l.textColor = .secondaryLabelColor
+        return l
+    }
+
+    static func caption(_ text: String, width: CGFloat) -> NSTextField {
+        let l = NSTextField(wrappingLabelWithString: text)
+        l.font = NSFont.systemFont(ofSize: 11)
+        l.textColor = .tertiaryLabelColor
+        l.isSelectable = false
+        l.translatesAutoresizingMaskIntoConstraints = false
+        l.widthAnchor.constraint(equalToConstant: width).isActive = true
+        return l
+    }
+
+    static func form(_ rows: [[NSView]]) -> NSGridView {
+        let g = NSGridView(views: rows)
+        g.rowSpacing = 8
+        g.columnSpacing = 10
+        g.column(at: 0).xPlacement = .trailing
+        g.translatesAutoresizingMaskIntoConstraints = false
+        return g
+    }
+
+    static func spacerRow(_ view: NSView) -> [NSView] {
+        [NSGridCell.emptyContentView, view]
+    }
+
+    static func fixedWidth(_ view: NSView, _ w: CGFloat) -> NSView {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.widthAnchor.constraint(equalToConstant: w).isActive = true
+        return view
+    }
+
+    /// Vertical scroller around a stack, for the inspector.
+    static func verticalScroller(_ stack: NSStackView) -> NSScrollView {
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let doc = NSView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(stack)
+
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.documentView = doc
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: doc.topAnchor),
+            doc.bottomAnchor.constraint(equalTo: stack.bottomAnchor),
+            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+        ])
+        return scroll
+    }
+}
+
+final class ClosureSlider: NSSlider {
+    var onChange: ((Double) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        target = self
+        action = #selector(fire)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func fire() { onChange?(doubleValue) }
+}
+
+// MARK: - Live preview of the pane
+
+final class PanePreviewView: NSView {
+    var theme = Theme()
+    var title = ""
+    var bodyText = ""
+
+    override var isFlipped: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // A stand-in desktop, so translucency actually reads in the preview.
+        let wallpaper = NSGradient(colors: [
+            NSColor(srgbRed: 0.15, green: 0.21, blue: 0.36, alpha: 1),
+            NSColor(srgbRed: 0.38, green: 0.27, blue: 0.44, alpha: 1),
+        ])
+        wallpaper?.draw(in: bounds, angle: 55)
+
+        let pane = bounds.insetBy(dx: 12, dy: 12)
+        let radius = min(theme.corner * 0.7, 16)
+        let path = NSBezierPath(roundedRect: pane, xRadius: radius, yRadius: radius)
+
+        switch theme.background.effective {
+        case .glass, .blur:
+            // Approximate the material: a light scrim plus the tint.
+            NSColor.white.withAlphaComponent(0.12).setFill()
+            path.fill()
+        case .solid:
+            break
+        }
+        theme.tint.setFill()
+        path.fill()
+
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
+
+        let pad = max(6, theme.padding * 0.5)
+        let size = max(7, theme.fontSize * 0.55)
+        var y = pane.maxY - pad
+
+        if !title.isEmpty {
+            let head = Renderer.line(title,
+                                     font: theme.headingFont(size: size + 1),
+                                     color: theme.heading,
+                                     shadow: theme.useShadow)
+            let h = ceil(head.size().height)
+            head.draw(in: NSRect(x: pane.minX + pad, y: y - h,
+                                 width: pane.width - pad * 2, height: h))
+            y -= h + 3
+        }
+
+        let body = Renderer.body(bodyText, size: size, theme: theme)
+        let available = max(4, y - pane.minY - pad)
+        let measured = body.boundingRect(
+            with: NSSize(width: pane.width - pad * 2, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading])
+        let h = min(ceil(measured.height), available)
+        body.draw(in: NSRect(x: pane.minX + pad, y: y - h,
+                             width: pane.width - pad * 2, height: h))
+
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
+// MARK: - Toolbar identifiers
+
+private enum ToolbarID {
+    static let nav = NSToolbarItem.Identifier("speakeasy.nav")
+    static let pane = NSToolbarItem.Identifier("speakeasy.pane")
+    static let inspector = NSToolbarItem.Identifier("speakeasy.inspector")
+}
+
+// MARK: - Main window
+
+final class MainWindowController: NSWindowController,
+                                  NSToolbarDelegate,
+                                  NSTableViewDataSource,
+                                  NSTableViewDelegate,
+                                  NSTextViewDelegate,
+                                  NSTextFieldDelegate {
+
+    private let store: NotesStore
+    private let pane: PaneController
+
+    private let splitVC = NSSplitViewController()
+    private let sidebarVC = NSViewController()
+    private let editorVC = NSViewController()
+    private let inspectorVC = NSViewController()
+    private var inspectorItem: NSSplitViewItem?
+
+    // Sidebar
+    private let tableView = NSTableView()
+    private let addButton = NSButton()
+    private let removeButton = NSButton()
+
+    // Editor
+    private let titleField = NSTextField()
+    private let bodyView: NSTextView
+    private let bodyScroll: NSScrollView
+    private let hintLabel = NSTextField(labelWithString: "")
+
+    // Toolbar
+    private let navSegment = NSSegmentedControl()
+    private let paneButton = NSButton()
+    private let inspectorButton = NSButton()
+
+    // Inspector
+    private let preview = PanePreviewView()
+    private let backgroundSegment = NSSegmentedControl()
+    private let tintWell = NSColorWell()
+    private let textWell = NSColorWell()
+    private let headingWell = NSColorWell()
+    private let designPopUp = NSPopUpButton()
+    private let weightPopUp = NSPopUpButton()
+    private let autoFitCheck = NSButton()
+    private let shadowCheck = NSButton()
+    private let advancedToggle = NSButton()
+    private let advancedStack = NSStackView()
+    private var themeSliders: [String: (slider: ClosureSlider, readout: NSTextField,
+                                        format: (Double) -> String)] = [:]
+    private var layoutSliders: [String: (slider: ClosureSlider, readout: NSTextField)] = [:]
+    private var isDrivingLayout = false
+
+    // Editor sync bookkeeping
+    private var loadedIndex = -1
+    private var loadedExternalRevision = -1
+    private var cachedTitles: [String] = []
+    private var isSyncingSelection = false
+
+    init(store: NotesStore, pane: PaneController) {
+        self.store = store
+        self.pane = pane
+        // Via locals: reading self before super.init is not allowed.
+        let scroll = NSTextView.scrollableTextView()
+        self.bodyScroll = scroll
+        self.bodyView = scroll.documentView as! NSTextView
+
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 640),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                         backing: .buffered,
+                         defer: false)
+        w.title = "SpeakEasy"
+        w.titleVisibility = .visible
+        w.toolbarStyle = .unified
+        w.tabbingMode = .disallowed
+        // This window shows your notes too, so keep it out of capture.
+        w.sharingType = .none
+        _ = w.setFrameAutosaveName("SpeakEasyMainWindow")
+        super.init(window: w)
+        buildUI()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: Build
+
+    private func buildUI() {
+        guard let window else { return }
+
+        buildToolbarControls()
+        buildSidebar()
+        buildEditor()
+        buildInspector()
+
+        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
+        sidebarItem.minimumThickness = 190
+        sidebarItem.maximumThickness = 340
+        sidebarItem.canCollapse = true
+        splitVC.addSplitViewItem(sidebarItem)
+
+        let editorItem = NSSplitViewItem(viewController: editorVC)
+        editorItem.minimumThickness = 380
+        splitVC.addSplitViewItem(editorItem)
+
+        let inspector = NSSplitViewItem(viewController: inspectorVC)
+        inspector.minimumThickness = 280
+        inspector.maximumThickness = 340
+        inspector.canCollapse = true
+        inspector.isCollapsed = UserDefaults.standard.bool(forKey: PrefKey.inspectorCollapsed)
+        splitVC.addSplitViewItem(inspector)
+        inspectorItem = inspector
+
+        splitVC.splitView.dividerStyle = .thin
+        window.contentViewController = splitVC
+        window.minSize = NSSize(width: 820, height: 460)
+
+        // Toolbar last: the delegate is asked for items as soon as it is set.
+        let toolbar = NSToolbar(identifier: "SpeakEasyMainToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+    }
+
+    private func buildToolbarControls() {
+        navSegment.segmentCount = 2
+        navSegment.segmentStyle = .separated
+        navSegment.trackingMode = .momentary
+        navSegment.setImage(UI.symbol("chevron.left", "Previous page"), forSegment: 0)
+        navSegment.setImage(UI.symbol("chevron.right", "Next page"), forSegment: 1)
+        navSegment.target = self
+        navSegment.action = #selector(navSegmentChanged(_:))
+
+        paneButton.image = UI.symbol("eye", "Show or hide the pane")
+        paneButton.bezelStyle = .texturedRounded
+        paneButton.setButtonType(.pushOnPushOff)
+        paneButton.target = self
+        paneButton.action = #selector(togglePane)
+
+        inspectorButton.image = UI.symbol("sidebar.trailing", "Show or hide the inspector")
+        inspectorButton.bezelStyle = .texturedRounded
+        inspectorButton.setButtonType(.pushOnPushOff)
+        inspectorButton.target = self
+        inspectorButton.action = #selector(toggleInspector)
+    }
+
+    private func buildSidebar() {
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("page"))
+        col.resizingMask = .autoresizingMask
+        tableView.addTableColumn(col)
+        tableView.headerView = nil
+        tableView.style = .sourceList
+        tableView.rowSizeStyle = .default
+        tableView.backgroundColor = .clear
+        tableView.allowsEmptySelection = false
+        tableView.allowsMultipleSelection = false
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.registerForDraggedTypes([.string])
+        tableView.setDraggingSourceOperationMask(.move, forLocal: true)
+        tableView.doubleAction = #selector(focusBody)
+        tableView.target = self
+
+        let scroll = NSScrollView()
+        scroll.documentView = tableView
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        for (button, symbolName, tip, action) in [
+            (addButton, "plus", "Add a page", #selector(addPage)),
+            (removeButton, "minus", "Delete this page", #selector(removePage)),
+        ] as [(NSButton, String, String, Selector)] {
+            button.image = UI.symbol(symbolName, tip)
+            button.bezelStyle = .texturedRounded
+            button.isBordered = false
+            button.toolTip = tip
+            button.target = self
+            button.action = action
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.widthAnchor.constraint(equalToConstant: 28).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        }
+
+        let bottomBar = NSStackView(views: [addButton, removeButton])
+        bottomBar.spacing = 2
+        bottomBar.alignment = .centerY
+        bottomBar.edgeInsets = NSEdgeInsets(top: 2, left: 6, bottom: 4, right: 6)
+        bottomBar.translatesAutoresizingMaskIntoConstraints = false
+
+        let effect = NSVisualEffectView()
+        effect.material = .sidebar
+        effect.blendingMode = .behindWindow
+        effect.state = .followsWindowActiveState
+        effect.addSubview(scroll)
+        effect.addSubview(bottomBar)
+
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: effect.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
+
+            bottomBar.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+            bottomBar.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+        ])
+
+        sidebarVC.view = effect
+    }
+
+    private func buildEditor() {
+        titleField.placeholderString = "Page title"
+        titleField.font = NSFont.systemFont(ofSize: 20, weight: .semibold)
+        titleField.isBordered = false
+        titleField.drawsBackground = false
+        titleField.focusRingType = .none
+        titleField.delegate = self
+        titleField.translatesAutoresizingMaskIntoConstraints = false
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+
+        bodyView.isRichText = false
+        bodyView.allowsUndo = true
+        bodyView.font = NSFont.systemFont(ofSize: 14)
+        bodyView.isAutomaticQuoteSubstitutionEnabled = false
+        bodyView.isAutomaticDashSubstitutionEnabled = false
+        bodyView.isAutomaticTextReplacementEnabled = false
+        bodyView.isAutomaticSpellingCorrectionEnabled = false
+        bodyView.textContainerInset = NSSize(width: 4, height: 10)
+        bodyView.delegate = self
+
+        bodyScroll.hasVerticalScroller = true
+        bodyScroll.hasHorizontalScroller = false
+        bodyScroll.drawsBackground = false
+        bodyScroll.borderType = .noBorder
+        bodyScroll.translatesAutoresizingMaskIntoConstraints = false
+        bodyScroll.setContentHuggingPriority(NSLayoutConstraint.Priority(rawValue: 1),
+                                             for: .vertical)
+
+        hintLabel.stringValue = "**bold**   - bullet   \u{2022}   each page is one screen of notes"
+        hintLabel.font = NSFont.systemFont(ofSize: 11)
+        hintLabel.textColor = .tertiaryLabelColor
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let root = NSView()
+        root.addSubview(titleField)
+        root.addSubview(divider)
+        root.addSubview(bodyScroll)
+        root.addSubview(hintLabel)
+
+        NSLayoutConstraint.activate([
+            titleField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            titleField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            titleField.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
+
+            divider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            divider.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            divider.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 10),
+
+            bodyScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            bodyScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            bodyScroll.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 6),
+
+            hintLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            hintLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor,
+                                                constant: -20),
+            hintLabel.topAnchor.constraint(equalTo: bodyScroll.bottomAnchor, constant: 6),
+            hintLabel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+        ])
+
+        editorVC.view = root
+    }
+
+    // MARK: Inspector
+
+    private func buildInspector() {
+        let t = Theme.load()
+        NSColorPanel.shared.showsAlpha = true
+
+        preview.translatesAutoresizingMaskIntoConstraints = false
+        preview.widthAnchor.constraint(equalToConstant: 268).isActive = true
+        preview.heightAnchor.constraint(equalToConstant: 120).isActive = true
+
+        // Presets
+        var presetButtons: [NSView] = []
+        for (i, preset) in Theme.presets.enumerated() {
+            let b = NSButton(title: preset.name, target: self, action: #selector(applyPreset(_:)))
+            b.bezelStyle = .rounded
+            b.controlSize = .small
+            b.tag = i
+            presetButtons.append(b)
+        }
+        // Two per row, however many presets there happen to be.
+        var presetRows: [[NSView]] = []
+        var i = 0
+        while i < presetButtons.count {
+            if i + 1 < presetButtons.count {
+                presetRows.append([presetButtons[i], presetButtons[i + 1]])
+            } else {
+                presetRows.append([presetButtons[i], NSGridCell.emptyContentView])
+            }
+            i += 2
+        }
+        let presetGrid = NSGridView(views: presetRows)
+        presetGrid.rowSpacing = 6
+        presetGrid.columnSpacing = 6
+        presetGrid.translatesAutoresizingMaskIntoConstraints = false
+
+        // Background mode
+        backgroundSegment.segmentCount = PaneBackground.allCases.count
+        backgroundSegment.segmentStyle = .rounded
+        backgroundSegment.trackingMode = .selectOne
+        for mode in PaneBackground.allCases {
+            backgroundSegment.setLabel(mode == .glass ? "Glass" : mode.title,
+                                       forSegment: mode.rawValue)
+        }
+        backgroundSegment.setEnabled(PaneBackground.glassAvailable,
+                                     forSegment: PaneBackground.glass.rawValue)
+        backgroundSegment.selectedSegment = t.background.rawValue
+        backgroundSegment.target = self
+        backgroundSegment.action = #selector(backgroundChanged)
+        backgroundSegment.translatesAutoresizingMaskIntoConstraints = false
+        backgroundSegment.widthAnchor.constraint(equalToConstant: 268).isActive = true
+
+        let glassNote = UI.caption(
+            PaneBackground.glassAvailable
+                ? "Glass and Blur sample the desktop behind the pane."
+                : "Glass needs macOS 26. Blur is the closest thing here.",
+            width: 268)
+
+        // Common controls
+        let common = UI.form([
+            themeRow("Text size", PrefKey.fontSize, 10, 40, Double(t.fontSize), 118) { String(format: "%.0f", $0) },
+            themeRow("Opacity", PrefKey.opacity, 0.2, 1.0, Double(t.opacity), 118) { String(format: "%.0f%%", $0 * 100) },
+            themeRow("Corner", PrefKey.cornerRadius, 0, 40, Double(t.corner), 118) { String(format: "%.0f", $0) },
+        ])
+
+        // Advanced
+        for (well, color) in [(tintWell, t.tint), (textWell, t.text), (headingWell, t.heading)] {
+            well.color = color
+            well.target = self
+            well.action = #selector(colorsChanged)
+            well.translatesAutoresizingMaskIntoConstraints = false
+            well.widthAnchor.constraint(equalToConstant: 46).isActive = true
+            well.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        }
+
+        designPopUp.removeAllItems()
+        designPopUp.addItems(withTitles: FontDesign.allCases.map { $0.title })
+        designPopUp.selectItem(at: t.design.rawValue)
+        designPopUp.target = self
+        designPopUp.action = #selector(fontChanged)
+
+        weightPopUp.removeAllItems()
+        weightPopUp.addItems(withTitles: FontWeightOption.allCases.map { $0.title })
+        weightPopUp.selectItem(at: t.weight.rawValue)
+        weightPopUp.target = self
+        weightPopUp.action = #selector(fontChanged)
+
+        configureCheck(autoFitCheck, "Shrink text to fit", #selector(togglesChanged))
+        autoFitCheck.state = t.autoFit ? .on : .off
+        configureCheck(shadowCheck, "Text shadow", #selector(togglesChanged))
+        shadowCheck.state = t.useShadow ? .on : .off
+
+        let paneFrame = pane.loadFrame()
+        let screen = PaneController.screenFrame
+
+        let advancedForm = UI.form([
+            [UI.label("Tint"), tintWell],
+            [UI.label("Text"), textWell],
+            [UI.label("Heading"), headingWell],
+            [UI.label("Font"), designPopUp],
+            [UI.label("Weight"), weightPopUp],
+            themeRow("Padding", PrefKey.padding, 4, 48, Double(t.padding), 100) { String(format: "%.0f", $0) },
+            themeRow("Line space", PrefKey.lineSpacing, 0, 1.0, Double(t.lineSpacing), 100) { String(format: "%.2f", $0) },
+            themeRow("Para space", PrefKey.paraSpacing, 0, 1.5, Double(t.paraSpacing), 100) { String(format: "%.2f", $0) },
+            themeRow("Min size", PrefKey.minFontSize, 8, 30, Double(t.minFontSize), 100) { String(format: "%.0f", $0) },
+            themeRow("Scroll step", PrefKey.scrollLines, 1, 12,
+                     UserDefaults.standard.double(forKey: PrefKey.scrollLines), 100) { String(format: "%.0f", $0) },
+            UI.spacerRow(autoFitCheck),
+            UI.spacerRow(shadowCheck),
+            layoutRow("Width", key: "w", min: 240, max: Double(screen.width),
+                      value: Double(paneFrame.width)),
+            layoutRow("Height", key: "h", min: 80, max: Double(screen.height * 0.9),
+                      value: Double(paneFrame.height)),
+            layoutRow("From bottom", key: "y", min: 0, max: Double(screen.height * 0.8),
+                      value: Double(paneFrame.minY - screen.minY)),
+            UI.spacerRow(smallButton("Reset Position", #selector(resetPanePosition))),
+        ])
+
+        advancedStack.orientation = .vertical
+        advancedStack.alignment = .leading
+        advancedStack.spacing = 8
+        advancedStack.addView(advancedForm, in: .top)
+        advancedStack.isHidden = true
+
+        advancedToggle.setButtonType(.pushOnPushOff)
+        advancedToggle.bezelStyle = .disclosure
+        advancedToggle.title = ""
+        advancedToggle.target = self
+        advancedToggle.action = #selector(toggleAdvanced)
+
+        let advancedHeader = NSStackView(views: [advancedToggle,
+                                                UI.sectionHeader("Advanced")])
+        advancedHeader.spacing = 4
+        advancedHeader.alignment = .centerY
+
+        let stack = NSStackView(views: [
+            UI.sectionHeader("Preview"), preview,
+            UI.sectionHeader("Preset"), presetGrid,
+            UI.sectionHeader("Background"), backgroundSegment, glassNote,
+            UI.sectionHeader("Pane"), common,
+            advancedHeader, advancedStack,
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+
+        let scroller = UI.verticalScroller(stack)
+        let root = NSView()
+        root.addSubview(scroller)
+        NSLayoutConstraint.activate([
+            scroller.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scroller.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scroller.topAnchor.constraint(equalTo: root.topAnchor),
+            scroller.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        inspectorVC.view = root
+    }
+
+    private func configureCheck(_ check: NSButton, _ title: String, _ action: Selector) {
+        check.setButtonType(.switch)
+        check.title = title
+        check.target = self
+        check.action = action
+    }
+
+    private func smallButton(_ title: String, _ action: Selector) -> NSButton {
+        let b = NSButton(title: title, target: self, action: action)
+        b.bezelStyle = .rounded
+        b.controlSize = .small
+        return b
+    }
+
+    private func sliderPair(_ slider: ClosureSlider, _ readout: NSTextField,
+                            _ width: CGFloat) -> NSView {
+        slider.translatesAutoresizingMaskIntoConstraints = false
+        slider.widthAnchor.constraint(equalToConstant: width).isActive = true
+        let s = NSStackView(views: [slider, readout])
+        s.spacing = 6
+        s.alignment = .centerY
+        return s
+    }
+
+    private func readoutField(_ text: String) -> NSTextField {
+        let f = NSTextField(labelWithString: text)
+        f.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        f.textColor = .secondaryLabelColor
+        f.translatesAutoresizingMaskIntoConstraints = false
+        f.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        return f
+    }
+
+    private func themeRow(_ title: String, _ key: String,
+                          _ minV: Double, _ maxV: Double, _ value: Double,
+                          _ width: CGFloat,
+                          _ format: @escaping (Double) -> String) -> [NSView] {
+        let readout = readoutField(format(value))
+        // Explicit frame: ClosureSlider overrides init(frame:), so a bare
+        // ClosureSlider() is not guaranteed to be inherited.
+        let slider = ClosureSlider(frame: .zero)
+        slider.minValue = minV
+        slider.maxValue = maxV
+        slider.doubleValue = value
+        slider.isContinuous = true
+        slider.controlSize = .small
+        slider.onChange = { [weak self] v in
+            UserDefaults.standard.set(v, forKey: key)
+            readout.stringValue = format(v)
+            self?.pane.layoutAndRender()
+            self?.refreshPreview()
+        }
+        themeSliders[key] = (slider, readout, format)
+        return [UI.label(title), sliderPair(slider, readout, width)]
+    }
+
+    private func layoutRow(_ title: String, key: String,
+                           min minV: Double, max maxV: Double,
+                           value: Double) -> [NSView] {
+        let format: (Double) -> String = { String(format: "%.0f", $0) }
+        let readout = readoutField(format(value))
+        let slider = ClosureSlider(frame: .zero)
+        slider.minValue = minV
+        slider.maxValue = max(maxV, minV + 1)
+        slider.doubleValue = value
+        slider.isContinuous = true
+        slider.controlSize = .small
+        slider.onChange = { [weak self] v in
+            guard let self else { return }
+            self.isDrivingLayout = true
+            defer { self.isDrivingLayout = false }
+            readout.stringValue = format(v)
+            var f = self.pane.window.frame
+            let s = PaneController.screenFrame
+            switch key {
+            case "w":
+                let centerX = f.midX
+                f.size.width = CGFloat(v)
+                f.origin.x = centerX - f.width / 2
+            case "h":
+                f.size.height = CGFloat(v)
+            default:
+                f.origin.y = s.minY + CGFloat(v)
+            }
+            self.pane.setFrameAndSave(f)
+        }
+        layoutSliders[key] = (slider, readout)
+        return [UI.label(title), sliderPair(slider, readout, 100)]
+    }
+
+    // MARK: NSToolbarDelegate
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.toggleSidebar, .sidebarTrackingSeparator, ToolbarID.nav,
+         .flexibleSpace, ToolbarID.pane, ToolbarID.inspector]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar,
+                 itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        func make(_ label: String, _ tip: String, _ view: NSView) -> NSToolbarItem {
+            let i = NSToolbarItem(itemIdentifier: identifier)
+            i.label = label
+            i.paletteLabel = label
+            i.toolTip = tip
+            i.view = view
+            return i
+        }
+        switch identifier {
+        case ToolbarID.nav:
+            return make("Page", "Previous or next page", navSegment)
+        case ToolbarID.pane:
+            return make("Pane", "Show or hide the notes pane", paneButton)
+        case ToolbarID.inspector:
+            return make("Inspector", "Show or hide the inspector", inspectorButton)
+        default:
+            return nil
+        }
+    }
+
+    // MARK: Presenting and refreshing
+
+    func present() {
+        refresh()
+        NSApp.activate(ignoringOtherApps: true)
+        if let w = window {
+            if w.frame.origin == .zero { w.center() }
+            w.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    func refresh() {
+        let pages = store.pages
+        let titles = pages.map { $0.displayTitle }
+
+        // Reload only what changed, so typing does not make the list flicker.
+        if titles.count != cachedTitles.count {
+            isSyncingSelection = true
+            tableView.reloadData()
+            isSyncingSelection = false
+        } else {
+            for (i, title) in titles.enumerated() where i < cachedTitles.count
+                && cachedTitles[i] != title {
+                tableView.reloadData(forRowIndexes: IndexSet(integer: i),
+                                     columnIndexes: IndexSet(integer: 0))
+            }
+        }
+        cachedTitles = titles
+
+        if tableView.selectedRow != store.index, pages.indices.contains(store.index) {
+            isSyncingSelection = true
+            tableView.selectRowIndexes(IndexSet(integer: store.index),
+                                       byExtendingSelection: false)
+            tableView.scrollRowToVisible(store.index)
+            isSyncingSelection = false
+        }
+
+        window?.subtitle = "Page \(store.index + 1) of \(pages.count)"
+        navSegment.setEnabled(store.index > 0, forSegment: 0)
+        navSegment.setEnabled(store.index < pages.count - 1, forSegment: 1)
+        removeButton.isEnabled = pages.count > 1
+
+        paneButton.state = pane.isVisible ? .on : .off
+        paneButton.image = UI.symbol(pane.isVisible ? "eye" : "eye.slash")
+        inspectorButton.state = (inspectorItem?.isCollapsed == false) ? .on : .off
+
+        // Only reload the fields when the page actually changed underneath us.
+        if store.index != loadedIndex || store.externalRevision != loadedExternalRevision {
+            loadPageIntoEditor()
+        }
+        refreshPreview()
+    }
+
+    private func loadPageIntoEditor() {
+        loadedIndex = store.index
+        loadedExternalRevision = store.externalRevision
+        let page = store.current ?? NotesStore.Page(title: "", body: "")
+        titleField.stringValue = page.title
+        if bodyView.string != page.body {
+            bodyView.string = page.body
+        }
+    }
+
+    private func refreshPreview() {
+        preview.theme = Theme.load()
+        let page = store.current
+        preview.title = page?.title ?? ""
+        preview.bodyText = page?.body ?? ""
+        preview.needsDisplay = true
+    }
+
+    func reloadAppearanceControls() {
+        let t = Theme.load()
+        backgroundSegment.selectedSegment = t.background.rawValue
+        tintWell.color = t.tint
+        textWell.color = t.text
+        headingWell.color = t.heading
+        designPopUp.selectItem(at: t.design.rawValue)
+        weightPopUp.selectItem(at: t.weight.rawValue)
+        autoFitCheck.state = t.autoFit ? .on : .off
+        shadowCheck.state = t.useShadow ? .on : .off
+
+        let values: [String: Double] = [
+            PrefKey.fontSize: Double(t.fontSize),
+            PrefKey.opacity: Double(t.opacity),
+            PrefKey.cornerRadius: Double(t.corner),
+            PrefKey.padding: Double(t.padding),
+            PrefKey.lineSpacing: Double(t.lineSpacing),
+            PrefKey.paraSpacing: Double(t.paraSpacing),
+            PrefKey.minFontSize: Double(t.minFontSize),
+        ]
+        for (key, value) in values {
+            guard let e = themeSliders[key] else { continue }
+            e.slider.doubleValue = value
+            e.readout.stringValue = e.format(value)
+        }
+        refreshPreview()
+    }
+
+    func reloadLayoutControls() {
+        guard !isDrivingLayout else { return }
+        let f = pane.loadFrame()
+        let s = PaneController.screenFrame
+        let values: [String: CGFloat] = ["w": f.width, "h": f.height, "y": f.minY - s.minY]
+        for (key, value) in values {
+            guard let e = layoutSliders[key] else { continue }
+            e.slider.doubleValue = Double(value)
+            e.readout.stringValue = String(format: "%.0f", value)
+        }
+    }
+
+    // MARK: Actions
+
+    @objc private func navSegmentChanged(_ sender: NSSegmentedControl) {
+        if sender.selectedSegment == 0 { store.goToPrevious() } else { store.goToNext() }
+    }
+
+    @objc private func togglePane() {
+        pane.toggle()
+    }
+
+    @objc private func toggleInspector() {
+        guard let item = inspectorItem else { return }
+        item.animator().isCollapsed = !item.isCollapsed
+        UserDefaults.standard.set(!item.isCollapsed, forKey: PrefKey.inspectorCollapsed)
+        inspectorButton.state = item.isCollapsed ? .off : .on
+    }
+
+    @objc private func toggleAdvanced() {
+        advancedStack.isHidden = advancedToggle.state != .on
+    }
+
+    @objc private func addPage() {
+        store.addPage(after: store.index)
+        focusTitle()
+    }
+
+    @objc private func removePage() {
+        guard store.pages.count > 1 else { return }
+        store.deletePage(at: store.index)
+    }
+
+    @objc private func focusBody() {
+        window?.makeFirstResponder(bodyView)
+    }
+
+    private func focusTitle() {
+        window?.makeFirstResponder(titleField)
+    }
+
+    @objc private func applyPreset(_ sender: NSButton) {
+        let presets = Theme.presets
+        guard presets.indices.contains(sender.tag) else { return }
+        presets[sender.tag].theme.save()
+        reloadAppearanceControls()
+        pane.layoutAndRender()
+    }
+
+    @objc private func backgroundChanged() {
+        var t = Theme.load()
+        t.background = PaneBackground(rawValue: backgroundSegment.selectedSegment) ?? .glass
+        t.save()
+        pane.layoutAndRender()
+        refreshPreview()
+    }
+
+    @objc private func colorsChanged() {
+        var t = Theme.load()
+        t.tint = tintWell.color
+        t.text = textWell.color
+        t.heading = headingWell.color
+        t.save()
+        pane.layoutAndRender()
+        refreshPreview()
+    }
+
+    @objc private func fontChanged() {
+        var t = Theme.load()
+        t.design = FontDesign(rawValue: designPopUp.indexOfSelectedItem) ?? .system
+        t.weight = FontWeightOption(rawValue: weightPopUp.indexOfSelectedItem) ?? .medium
+        t.save()
+        pane.layoutAndRender()
+        refreshPreview()
+    }
+
+    @objc private func togglesChanged() {
+        var t = Theme.load()
+        t.autoFit = autoFitCheck.state == .on
+        t.useShadow = shadowCheck.state == .on
+        t.save()
+        pane.layoutAndRender()
+        refreshPreview()
+    }
+
+    @objc private func resetPanePosition() {
+        pane.resetFrame()
+        reloadLayoutControls()
+    }
+
+    // MARK: NSTableView
+
+    func numberOfRows(in tableView: NSTableView) -> Int { store.pages.count }
+
+    func tableView(_ tableView: NSTableView,
+                   viewFor tableColumn: NSTableColumn?,
+                   row: Int) -> NSView? {
+        let id = NSUserInterfaceItemIdentifier("pageCell")
+        let cell: NSTableCellView
+        if let reused = tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView {
+            cell = reused
+        } else {
+            let c = NSTableCellView()
+            c.identifier = id
+
+            let number = NSTextField(labelWithString: "")
+            number.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            number.textColor = .tertiaryLabelColor
+            number.alignment = .right
+            number.translatesAutoresizingMaskIntoConstraints = false
+
+            let text = NSTextField(labelWithString: "")
+            text.lineBreakMode = .byTruncatingTail
+            text.translatesAutoresizingMaskIntoConstraints = false
+            c.textField = text
+
+            c.addSubview(number)
+            c.addSubview(text)
+            number.identifier = NSUserInterfaceItemIdentifier("num")
+
+            NSLayoutConstraint.activate([
+                number.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 2),
+                number.widthAnchor.constraint(equalToConstant: 18),
+                number.centerYAnchor.constraint(equalTo: c.centerYAnchor),
+                text.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 6),
+                text.trailingAnchor.constraint(equalTo: c.trailingAnchor, constant: -4),
+                text.centerYAnchor.constraint(equalTo: c.centerYAnchor),
+            ])
+            cell = c
+        }
+
+        let pages = store.pages
+        guard pages.indices.contains(row) else { return cell }
+        cell.textField?.stringValue = pages[row].displayTitle
+        for sub in cell.subviews {
+            if sub.identifier?.rawValue == "num", let f = sub as? NSTextField {
+                f.stringValue = "\(row + 1)"
+            }
+        }
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !isSyncingSelection else { return }
+        let row = tableView.selectedRow
+        guard row >= 0 else { return }
+        store.select(row)
+    }
+
+    func tableView(_ tableView: NSTableView,
+                   pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        let item = NSPasteboardItem()
+        item.setString(String(row), forType: .string)
+        return item
+    }
+
+    func tableView(_ tableView: NSTableView,
+                   validateDrop info: NSDraggingInfo,
+                   proposedRow row: Int,
+                   proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+        dropOperation == .above ? .move : []
+    }
+
+    func tableView(_ tableView: NSTableView,
+                   acceptDrop info: NSDraggingInfo,
+                   row: Int,
+                   dropOperation: NSTableView.DropOperation) -> Bool {
+        guard let s = info.draggingPasteboard.string(forType: .string),
+              let from = Int(s) else { return false }
+        store.movePage(from: from, to: row)
+        return true
+    }
+
+    // MARK: Editing callbacks
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard (obj.object as? NSTextField) === titleField else { return }
+        store.setTitle(titleField.stringValue, at: store.index)
+    }
+
+    func textDidChange(_ notification: Notification) {
+        store.setBody(bodyView.string, at: store.index)
+    }
+}
