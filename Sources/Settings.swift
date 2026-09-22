@@ -151,16 +151,17 @@ final class SettingsController: NSWindowController {
         }
         rows.append(UI.spacerRow(button("Restore Defaults", #selector(resetHotKeys))))
 
-        // Notes file
-        pathLabel.stringValue = store.path
+        // Notes folder. Individual files are picked from the deck popup in the
+        // main window's toolbar, so this is only about where they live.
+        pathLabel.stringValue = store.deckFolder
         pathLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         pathLabel.textColor = .secondaryLabelColor
         pathLabel.lineBreakMode = .byTruncatingHead
         pathLabel.translatesAutoresizingMaskIntoConstraints = false
-        pathLabel.widthAnchor.constraint(equalToConstant: 320).isActive = true
+        pathLabel.widthAnchor.constraint(equalToConstant: 440).isActive = true
 
         let fileButtons = NSStackView(views: [
-            button("Choose\u{2026}", #selector(choosePath)),
+            button("Choose Folder\u{2026}", #selector(chooseFolder)),
             button("Reveal in Finder", #selector(revealInFinder)),
         ])
         fileButtons.spacing = 8
@@ -178,7 +179,9 @@ final class SettingsController: NSWindowController {
                        + "Click a field and press a combination. Esc cancels.", width: 460),
             UI.form(rows),
             separator(),
-            UI.sectionHeader("Notes File"),
+            UI.sectionHeader("Notes Folder"),
+            UI.caption("Markdown files in this folder show up in the deck popup in "
+                       + "the main window's toolbar.", width: 460),
             pathLabel,
             fileButtons,
             separator(),
@@ -229,14 +232,24 @@ final class SettingsController: NSWindowController {
         }
     }
 
-    @objc private func choosePath() {
+    @objc private func chooseFolder() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.message = "Choose a markdown file to use as your speaker notes."
-        if panel.runModal() == .OK, let url = panel.url {
-            store.path = url.path
-            pathLabel.stringValue = url.path
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "Choose the folder that holds your notes files."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        store.saveNow()
+        store.deckFolder = url.path
+        pathLabel.stringValue = url.path
+        let inFolder = store.availableDecks().filter {
+            ($0 as NSString).deletingLastPathComponent == url.path
+        }
+        if let first = inFolder.first {
+            store.switchToDeck(first)
+        } else {
+            store.createDeck(named: "Notes")
         }
     }
 
@@ -259,7 +272,7 @@ final class SettingsController: NSWindowController {
     }
 
     func present() {
-        pathLabel.stringValue = store.path
+        pathLabel.stringValue = store.deckFolder
         quickStartCheck.state = UserDefaults.standard.bool(forKey: PrefKey.showQuickStart)
             ? .on : .off
         for id in HotKeyID.allCases {

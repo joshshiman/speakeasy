@@ -65,8 +65,19 @@ def scaled(alpha, box_w, box_h, color, dilate=0, boost=1.0):
 
 
 def make_app_icon(alpha):
-    S, RADIUS = 1024, 184
-    tile = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    """Full-bleed opaque square, deliberately with no rounded corners.
+
+    macOS 26 masks app icons into its own squircle. If the artwork carries its
+    own rounded corners at a different radius, Tahoe shrinks it and puts a grey
+    plate behind it, and that plate shows around the corners as a grey border.
+    Supplying a plain square with no transparent pixels lets the system do the
+    shaping, so there is nothing to peek out.
+
+    Side effect: on macOS 15 and earlier, which do not mask, this shows as a
+    square tile. Restore ROUNDED below if you ever need to support those.
+    """
+    S = 1024
+    tile = Image.new("RGB", (S, S), (255, 255, 255))
 
     # Faint vertical gradient so the tile does not read as flat grey.
     grad = Image.new("RGB", (1, S))
@@ -74,19 +85,12 @@ def make_app_icon(alpha):
     for y in range(S):
         v = int(round(248 - 12 * (y / (S - 1))))
         gp[0, y] = (v, v, v - 2)
-    grad = grad.resize((S, S))
+    tile.paste(grad.resize((S, S)), (0, 0))
 
-    mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, S - 1, S - 1], radius=RADIUS, fill=255)
-    tile.paste(grad, (0, 0), mask)
-
-    edge = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(edge).rounded_rectangle(
-        [0, 0, S - 1, S - 1], radius=RADIUS, outline=(0, 0, 0, 28), width=3
-    )
-    tile = Image.alpha_composite(tile, edge)
-
-    g = scaled(alpha, int(S * 0.46), int(S * 0.66), GLYPH_COLOR)
+    # Zoomed in so the hand actually reads at Dock size. The squircle mask eats
+    # the corners, not the middle, so a tall centred glyph can run close to the
+    # full height without being clipped.
+    g = scaled(alpha, int(S * 0.62), int(S * 0.84), GLYPH_COLOR)
     gx, gy = (S - g.width) // 2, (S - g.height) // 2
 
     shadow_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
@@ -94,15 +98,14 @@ def make_app_icon(alpha):
     shadow.putalpha(g.getchannel("A").point(lambda v: int(v * 0.22)))
     shadow_layer.paste(shadow, (gx, gy + 10), shadow)
     shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(14))
-    shadow_layer.putalpha(
-        Image.composite(shadow_layer.getchannel("A"), Image.new("L", (S, S), 0), mask)
-    )
-    tile = Image.alpha_composite(tile, shadow_layer)
 
+    tile = Image.alpha_composite(tile.convert("RGBA"), shadow_layer)
     tile.paste(g, (gx, gy), g)
+
+    # Flatten to RGB: no alpha at all, so nothing reads as "protruding pixels".
     out = os.path.join(RES, "icon-source.png")
-    tile.save(out)
-    print("wrote", os.path.relpath(out, ROOT), tile.size)
+    tile.convert("RGB").save(out)
+    print("wrote", os.path.relpath(out, ROOT), tile.size, "(opaque, unmasked)")
 
 
 def make_menubar_icons(alpha):

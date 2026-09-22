@@ -5,6 +5,7 @@
 // storage detail and never appear in the interface.
 
 import AppKit
+import UniformTypeIdentifiers
 
 // MARK: - Small shared builders
 
@@ -120,11 +121,19 @@ final class PanePreviewView: NSView {
             // Approximate the material: a light scrim plus the tint.
             NSColor.white.withAlphaComponent(0.12).setFill()
             path.fill()
-        case .solid:
+        case .tint:
             break
         }
         theme.tint.setFill()
         path.fill()
+
+        if theme.hairline {
+            let light = Contrast.luminance(theme.tint) > 0.35
+            (light ? NSColor.black.withAlphaComponent(0.14)
+                   : NSColor.white.withAlphaComponent(0.16)).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
 
         NSGraphicsContext.saveGraphicsState()
         path.addClip()
@@ -160,9 +169,22 @@ final class PanePreviewView: NSView {
 // MARK: - Toolbar identifiers
 
 private enum ToolbarID {
+    static let deck = NSToolbarItem.Identifier("speakeasy.deck")
     static let nav = NSToolbarItem.Identifier("speakeasy.nav")
     static let pane = NSToolbarItem.Identifier("speakeasy.pane")
     static let inspector = NSToolbarItem.Identifier("speakeasy.inspector")
+}
+
+/// Menu item tags for the deck popup. Negative values are commands; zero and
+/// above are indexes into the deck list.
+private enum DeckCommand: Int {
+    case newDeck = -1
+    case rename = -2
+    case duplicate = -3
+    case reveal = -4
+    case chooseFolder = -5
+    case openFile = -6
+    case importPptx = -7
 }
 
 // MARK: - Main window
@@ -195,12 +217,16 @@ final class MainWindowController: NSWindowController,
     private let hintLabel = NSTextField(labelWithString: "")
 
     // Toolbar
+    private let deckPopUp = NSPopUpButton()
+    private var deckPaths: [String] = []
     private let navSegment = NSSegmentedControl()
     private let paneButton = NSButton()
     private let inspectorButton = NSButton()
 
     // Inspector
     private let preview = PanePreviewView()
+    private let positionSegment = NSSegmentedControl()
+    private let positionNote = NSTextField(labelWithString: "")
     private let backgroundSegment = NSSegmentedControl()
     private let tintWell = NSColorWell()
     private let textWell = NSColorWell()
@@ -209,6 +235,11 @@ final class MainWindowController: NSWindowController,
     private let weightPopUp = NSPopUpButton()
     private let autoFitCheck = NSButton()
     private let shadowCheck = NSButton()
+    private let hairlineCheck = NSButton()
+    private let textContrastBadge = NSTextField(labelWithString: "")
+    private let headingContrastBadge = NSTextField(labelWithString: "")
+    private let fixContrastButton = NSButton()
+    private let backgroundNote = NSTextField(wrappingLabelWithString: "")
     private let advancedToggle = NSButton()
     private let advancedStack = NSStackView()
     private var themeSliders: [String: (slider: ClosureSlider, readout: NSTextField,
@@ -230,7 +261,8 @@ final class MainWindowController: NSWindowController,
         self.bodyScroll = scroll
         self.bodyView = scroll.documentView as! NSTextView
 
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 640),
+        let w = NSWindow(contentRect: NSRect(origin: .zero,
+                                            size: MainWindowController.defaultContentSize()),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
                          backing: .buffered,
                          defer: false)
@@ -246,6 +278,38 @@ final class MainWindowController: NSWindowController,
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: First-run geometry
+
+    /// Sized from the screen rather than hardcoded, and clamped so it always
+    /// fits: a fixed 1060x640 was wrong on anything but a mid-size display.
+    static func defaultContentSize() -> NSSize {
+        let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let width = min(max(visible.width * 0.72, 880), 1340)
+        let height = min(max(visible.height * 0.78, 540), 900)
+        return NSSize(width: min(width, visible.width - 40),
+                      height: min(height, visible.height - 40))
+    }
+
+    /// Only on the very first launch. After that the autosaved frame wins, so
+    /// whatever size you drag it to is what you get next time.
+    private func placeWindowIfFirstRun() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: PrefKey.didPlaceMainWindow), let window else { return }
+        d.set(true, forKey: PrefKey.didPlaceMainWindow)
+
+        let size = MainWindowController.defaultContentSize()
+        window.setContentSize(size)
+        window.center()
+
+        // Three panes need room. On a narrow screen start with the inspector
+        // tucked away rather than squeezing the editor.
+        if size.width < 1000, let inspector = inspectorItem, !inspector.isCollapsed {
+            inspector.isCollapsed = true
+            d.set(true, forKey: PrefKey.inspectorCollapsed)
+        }
+    }
 
     // MARK: Build
 
@@ -277,7 +341,8 @@ final class MainWindowController: NSWindowController,
 
         splitVC.splitView.dividerStyle = .thin
         window.contentViewController = splitVC
-        window.minSize = NSSize(width: 820, height: 460)
+        window.minSize = NSSize(width: 700, height: 420)
+        placeWindowIfFirstRun()
 
         // Toolbar last: the delegate is asked for items as soon as it is set.
         let toolbar = NSToolbar(identifier: "SpeakEasyMainToolbar")
@@ -288,6 +353,13 @@ final class MainWindowController: NSWindowController,
     }
 
     private func buildToolbarControls() {
+        deckPopUp.target = self
+        deckPopUp.action = #selector(deckPopUpChanged)
+        deckPopUp.translatesAutoresizingMaskIntoConstraints = false
+        deckPopUp.widthAnchor.constraint(equalToConstant: 210).isActive = true
+        deckPopUp.toolTip = "Switch or manage notes files"
+        rebuildDeckMenu()
+
         navSegment.segmentCount = 2
         navSegment.segmentStyle = .separated
         navSegment.trackingMode = .momentary
@@ -307,6 +379,195 @@ final class MainWindowController: NSWindowController,
         inspectorButton.setButtonType(.pushOnPushOff)
         inspectorButton.target = self
         inspectorButton.action = #selector(toggleInspector)
+    }
+
+    // MARK: Deck picker
+
+    private func rebuildDeckMenu() {
+        deckPaths = store.availableDecks()
+        let menu = NSMenu()
+
+        for (i, path) in deckPaths.enumerated() {
+            let name = ((path as NSString).lastPathComponent as NSString)
+                .deletingPathExtension
+            let item = NSMenuItem(title: name, action: nil, keyEquivalent: "")
+            item.tag = i
+            item.image = UI.symbol("doc.text", name)
+            item.state = (path == store.path) ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+        for (title, command, symbolName) in [
+            ("New Deck\u{2026}", DeckCommand.newDeck, "plus"),
+            ("Rename\u{2026}", .rename, "pencil"),
+            ("Duplicate", .duplicate, "plus.square.on.square"),
+            ("Reveal in Finder", .reveal, "folder"),
+        ] as [(String, DeckCommand, String)] {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.tag = command.rawValue
+            item.image = UI.symbol(symbolName, title)
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        for (title, command, symbolName) in [
+            ("Import from PowerPoint\u{2026}", DeckCommand.importPptx, "square.and.arrow.down"),
+            ("Choose Folder\u{2026}", .chooseFolder, "folder.badge.gearshape"),
+            ("Open Other File\u{2026}", .openFile, "doc.badge.plus"),
+        ] as [(String, DeckCommand, String)] {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.tag = command.rawValue
+            item.image = UI.symbol(symbolName, title)
+            menu.addItem(item)
+        }
+
+        deckPopUp.menu = menu
+        if let row = deckPaths.firstIndex(of: store.path) {
+            deckPopUp.selectItem(at: row)
+        }
+    }
+
+    @objc private func deckPopUpChanged() {
+        guard let item = deckPopUp.selectedItem else { return }
+        let tag = item.tag
+
+        if tag >= 0, deckPaths.indices.contains(tag) {
+            store.switchToDeck(deckPaths[tag])
+            resetEditorBinding()
+            rebuildDeckMenu()
+            return
+        }
+
+        switch DeckCommand(rawValue: tag) {
+        case .newDeck:
+            if let name = askForName(title: "New Deck",
+                                     message: "Name for the new notes file.",
+                                     initial: "") {
+                store.createDeck(named: name)
+                resetEditorBinding()
+            }
+        case .rename:
+            if let name = askForName(title: "Rename Deck",
+                                     message: "New name for this notes file.",
+                                     initial: store.currentDeckName) {
+                store.renameCurrentDeck(to: name)
+            }
+        case .duplicate:
+            store.duplicateCurrentDeck()
+            resetEditorBinding()
+        case .reveal:
+            store.saveNow()
+            store.ensureFileExists()
+            NSWorkspace.shared.selectFile(store.path, inFileViewerRootedAtPath: "")
+        case .importPptx:
+            importPowerPoint()
+        case .chooseFolder:
+            chooseDeckFolder()
+        case .openFile:
+            openOtherFile()
+        case nil:
+            break
+        }
+        rebuildDeckMenu()
+    }
+
+    /// The deck changed underneath the editor, so its cached page is stale.
+    private func resetEditorBinding() {
+        loadedIndex = -1
+        loadedExternalRevision = -1
+        cachedTitles = []
+        refresh()
+    }
+
+    private func askForName(title: String, message: String, initial: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.stringValue = initial
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
+    private func chooseDeckFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.message = "Choose the folder that holds your notes files."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        store.saveNow()
+        store.deckFolder = url.path
+        // Move to a deck inside the new folder if the current file is elsewhere.
+        let decks = store.availableDecks().filter {
+            ($0 as NSString).deletingLastPathComponent == url.path
+        }
+        if let first = decks.first {
+            store.switchToDeck(first)
+        } else {
+            store.createDeck(named: "Notes")
+        }
+        resetEditorBinding()
+    }
+
+    func importPowerPoint() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.message = "Choose a PowerPoint file to take the speaker notes from."
+        if let type = UTType(filenameExtension: "pptx") {
+            panel.allowedContentTypes = [type]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let slides = try PowerPointImport.read(url)
+            let pages = PowerPointImport.pages(from: slides)
+            let withNotes = slides.filter { !$0.notes.isEmpty }.count
+            let name = url.deletingPathExtension().lastPathComponent
+
+            guard store.importDeck(named: name, pages: pages) else {
+                throw PowerPointImport.Failure.noSlides
+            }
+            resetEditorBinding()
+            rebuildDeckMenu()
+
+            let alert = NSAlert()
+            alert.messageText = "Imported \(pages.count) slide\(pages.count == 1 ? "" : "s")"
+            alert.informativeText = withNotes == pages.count
+                ? "Every slide had speaker notes. Pages are in slide order, so page "
+                    + "numbers match slide numbers."
+                : "\(withNotes) of \(pages.count) slides had speaker notes. Empty ones "
+                    + "were kept as pages so page numbers still match slide numbers."
+            alert.alertStyle = .informational
+            alert.runModal()
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could not import that file"
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.runModal()
+        }
+    }
+
+    private func openOtherFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a markdown file to use as your notes."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        store.saveNow()
+        store.deckFolder = url.deletingLastPathComponent().path
+        store.switchToDeck(url.path)
+        resetEditorBinding()
     }
 
     private func buildSidebar() {
@@ -475,6 +736,28 @@ final class MainWindowController: NSWindowController,
         presetGrid.columnSpacing = 6
         presetGrid.translatesAutoresizingMaskIntoConstraints = false
 
+        // Position
+        positionSegment.segmentCount = PanePosition.allCases.count
+        positionSegment.segmentStyle = .rounded
+        positionSegment.trackingMode = .selectOne
+        for p in PanePosition.allCases {
+            positionSegment.setLabel(p == .underCamera ? "Camera" : p.title,
+                                     forSegment: p.rawValue)
+        }
+        positionSegment.selectedSegment = pane.position.rawValue
+        positionSegment.target = self
+        positionSegment.action = #selector(positionChanged)
+        positionSegment.translatesAutoresizingMaskIntoConstraints = false
+        positionSegment.widthAnchor.constraint(equalToConstant: 268).isActive = true
+
+        positionNote.font = NSFont.systemFont(ofSize: 11)
+        positionNote.textColor = .tertiaryLabelColor
+        positionNote.isSelectable = false
+        positionNote.translatesAutoresizingMaskIntoConstraints = false
+        positionNote.widthAnchor.constraint(equalToConstant: 268).isActive = true
+        positionNote.maximumNumberOfLines = 3
+        positionNote.lineBreakMode = .byWordWrapping
+
         // Background mode
         backgroundSegment.segmentCount = PaneBackground.allCases.count
         backgroundSegment.segmentStyle = .rounded
@@ -491,11 +774,11 @@ final class MainWindowController: NSWindowController,
         backgroundSegment.translatesAutoresizingMaskIntoConstraints = false
         backgroundSegment.widthAnchor.constraint(equalToConstant: 268).isActive = true
 
-        let glassNote = UI.caption(
-            PaneBackground.glassAvailable
-                ? "Glass and Blur sample the desktop behind the pane."
-                : "Glass needs macOS 26. Blur is the closest thing here.",
-            width: 268)
+        backgroundNote.font = NSFont.systemFont(ofSize: 11)
+        backgroundNote.textColor = .tertiaryLabelColor
+        backgroundNote.isSelectable = false
+        backgroundNote.translatesAutoresizingMaskIntoConstraints = false
+        backgroundNote.widthAnchor.constraint(equalToConstant: 268).isActive = true
 
         // Common controls
         let common = UI.form([
@@ -530,14 +813,32 @@ final class MainWindowController: NSWindowController,
         autoFitCheck.state = t.autoFit ? .on : .off
         configureCheck(shadowCheck, "Text shadow", #selector(togglesChanged))
         shadowCheck.state = t.useShadow ? .on : .off
+        configureCheck(hairlineCheck, "Hairline edge", #selector(togglesChanged))
+        hairlineCheck.state = t.hairline ? .on : .off
+
+        for badge in [textContrastBadge, headingContrastBadge] {
+            badge.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            badge.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        }
+
+        fixContrastButton.title = "Fix Contrast"
+        fixContrastButton.bezelStyle = .rounded
+        fixContrastButton.controlSize = .small
+        fixContrastButton.target = self
+        fixContrastButton.action = #selector(fixContrast)
 
         let paneFrame = pane.loadFrame()
         let screen = PaneController.screenFrame
 
         let advancedForm = UI.form([
             [UI.label("Tint"), tintWell],
-            [UI.label("Text"), textWell],
-            [UI.label("Heading"), headingWell],
+            [UI.label("Text"), colorRow(textWell, textContrastBadge)],
+            [UI.label("Heading"), colorRow(headingWell, headingContrastBadge)],
+            UI.spacerRow(fixContrastButton),
+            UI.spacerRow(UI.caption("Contrast is measured against the worst case: the "
+                                    + "fill over both a white and a black backdrop.",
+                                    width: 210)),
             [UI.label("Font"), designPopUp],
             [UI.label("Weight"), weightPopUp],
             themeRow("Padding", PrefKey.padding, 4, 48, Double(t.padding), 100) { String(format: "%.0f", $0) },
@@ -546,8 +847,11 @@ final class MainWindowController: NSWindowController,
             themeRow("Min size", PrefKey.minFontSize, 8, 30, Double(t.minFontSize), 100) { String(format: "%.0f", $0) },
             themeRow("Scroll step", PrefKey.scrollLines, 1, 12,
                      UserDefaults.standard.double(forKey: PrefKey.scrollLines), 100) { String(format: "%.0f", $0) },
+            themeRow("Auto-scroll", PrefKey.autoScrollSpeed, 6, 90,
+                     UserDefaults.standard.double(forKey: PrefKey.autoScrollSpeed), 100) { String(format: "%.0f/s", $0) },
             UI.spacerRow(autoFitCheck),
             UI.spacerRow(shadowCheck),
+            UI.spacerRow(hairlineCheck),
             layoutRow("Width", key: "w", min: 240, max: Double(screen.width),
                       value: Double(paneFrame.width)),
             layoutRow("Height", key: "h", min: 80, max: Double(screen.height * 0.9),
@@ -577,7 +881,8 @@ final class MainWindowController: NSWindowController,
         let stack = NSStackView(views: [
             UI.sectionHeader("Preview"), preview,
             UI.sectionHeader("Preset"), presetGrid,
-            UI.sectionHeader("Background"), backgroundSegment, glassNote,
+            UI.sectionHeader("Position"), positionSegment, positionNote,
+            UI.sectionHeader("Background"), backgroundSegment, backgroundNote,
             UI.sectionHeader("Pane"), common,
             advancedHeader, advancedStack,
         ])
@@ -596,6 +901,13 @@ final class MainWindowController: NSWindowController,
             scroller.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
         inspectorVC.view = root
+    }
+
+    private func colorRow(_ well: NSColorWell, _ badge: NSTextField) -> NSView {
+        let s = NSStackView(views: [well, badge])
+        s.spacing = 6
+        s.alignment = .centerY
+        return s
     }
 
     private func configureCheck(_ check: NSButton, _ title: String, _ action: Selector) {
@@ -691,7 +1003,7 @@ final class MainWindowController: NSWindowController,
     // MARK: NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, ToolbarID.nav,
+        [.toggleSidebar, .sidebarTrackingSeparator, ToolbarID.deck, ToolbarID.nav,
          .flexibleSpace, ToolbarID.pane, ToolbarID.inspector]
     }
 
@@ -711,6 +1023,8 @@ final class MainWindowController: NSWindowController,
             return i
         }
         switch identifier {
+        case ToolbarID.deck:
+            return make("Deck", "Switch or manage notes files", deckPopUp)
         case ToolbarID.nav:
             return make("Page", "Previous or next page", navSegment)
         case ToolbarID.pane:
@@ -727,10 +1041,13 @@ final class MainWindowController: NSWindowController,
     func present() {
         refresh()
         NSApp.activate(ignoringOtherApps: true)
-        if let w = window {
-            if w.frame.origin == .zero { w.center() }
-            w.makeKeyAndOrderFront(nil)
+        guard let w = window else { return }
+        // Rescue the window if a display change left it off screen.
+        if let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame,
+           !visible.intersects(w.frame) {
+            w.center()
         }
+        w.makeKeyAndOrderFront(nil)
     }
 
     func refresh() {
@@ -759,6 +1076,11 @@ final class MainWindowController: NSWindowController,
             isSyncingSelection = false
         }
 
+        if deckPaths.firstIndex(of: store.path) == nil
+            || deckPopUp.selectedItem?.tag != deckPaths.firstIndex(of: store.path) {
+            rebuildDeckMenu()
+        }
+        window?.title = store.currentDeckName
         window?.subtitle = "Page \(store.index + 1) of \(pages.count)"
         navSegment.setEnabled(store.index > 0, forSegment: 0)
         navSegment.setEnabled(store.index < pages.count - 1, forSegment: 1)
@@ -786,11 +1108,58 @@ final class MainWindowController: NSWindowController,
     }
 
     private func refreshPreview() {
-        preview.theme = Theme.load()
+        let t = Theme.load()
+        preview.theme = t
         let page = store.current
         preview.title = page?.title ?? ""
         preview.bodyText = page?.body ?? ""
         preview.needsDisplay = true
+
+        backgroundNote.stringValue = t.background == .glass
+            && !PaneBackground.glassAvailable
+            ? "Liquid Glass needs macOS 26. Using Blur instead."
+            : t.background.detail
+
+        refreshContrast(t)
+    }
+
+    private func refreshContrast(_ t: Theme) {
+        let pairs: [(NSTextField, NSColor)] = [(textContrastBadge, t.text),
+                                               (headingContrastBadge, t.heading)]
+        var worst = CGFloat.greatestFiniteMagnitude
+        for (badge, color) in pairs {
+            let r = Contrast.worstCase(text: color, fill: t.tint)
+            worst = min(worst, r)
+            let ok = Contrast.passes(r)
+            badge.stringValue = (ok ? "\u{2713} " : "\u{26A0} ") + Contrast.describe(r)
+            badge.textColor = ok ? .secondaryLabelColor : .systemOrange
+            badge.toolTip = ok
+                ? "Readable on any backdrop (WCAG AA is 4.5:1)."
+                : "May be hard to read over some backdrops. WCAG AA is 4.5:1."
+        }
+        fixContrastButton.isEnabled = worst < Contrast.target
+    }
+
+    @objc private func fixContrast() {
+        var t = Theme.load()
+        // A more opaque fill is the lever that helps both colours at once;
+        // only reach for it if adjusting the text alone is not enough.
+        t.text = Contrast.improved(text: t.text, fill: t.tint)
+        t.heading = Contrast.improved(text: t.heading, fill: t.tint)
+
+        if min(Contrast.worstCase(text: t.text, fill: t.tint),
+               Contrast.worstCase(text: t.heading, fill: t.tint)) < Contrast.target,
+           let fill = t.tint.usingColorSpace(.sRGB) {
+            let raised = min(1.0, fill.alphaComponent + 0.35)
+            t.tint = NSColor(srgbRed: fill.redComponent, green: fill.greenComponent,
+                             blue: fill.blueComponent, alpha: raised)
+            t.text = Contrast.improved(text: t.text, fill: t.tint)
+            t.heading = Contrast.improved(text: t.heading, fill: t.tint)
+        }
+
+        t.save()
+        reloadAppearanceControls()
+        pane.layoutAndRender()
     }
 
     func reloadAppearanceControls() {
@@ -803,6 +1172,7 @@ final class MainWindowController: NSWindowController,
         weightPopUp.selectItem(at: t.weight.rawValue)
         autoFitCheck.state = t.autoFit ? .on : .off
         shadowCheck.state = t.useShadow ? .on : .off
+        hairlineCheck.state = t.hairline ? .on : .off
 
         let values: [String: Double] = [
             PrefKey.fontSize: Double(t.fontSize),
@@ -831,6 +1201,7 @@ final class MainWindowController: NSWindowController,
             e.slider.doubleValue = Double(value)
             e.readout.stringValue = String(format: "%.0f", value)
         }
+        refreshPositionNote()
     }
 
     // MARK: Actions
@@ -880,6 +1251,27 @@ final class MainWindowController: NSWindowController,
         pane.layoutAndRender()
     }
 
+    @objc private func positionChanged() {
+        let p = PanePosition(rawValue: positionSegment.selectedSegment) ?? .bottom
+        pane.setPosition(p)
+        reloadLayoutControls()
+        refreshPositionNote()
+    }
+
+    private func refreshPositionNote() {
+        positionSegment.selectedSegment = pane.position.rawValue
+        switch pane.position {
+        case .underCamera:
+            positionNote.stringValue = PaneController.hasNotch
+                ? "Hugs the notch, so you read notes while looking at the lens."
+                : "No camera housing on this display, so it tucks under the menu bar."
+        case .bottom:
+            positionNote.stringValue = "Across the bottom, out of the way of app toolbars."
+        case .custom:
+            positionNote.stringValue = "Wherever you dragged it. Drag the pane to change it."
+        }
+    }
+
     @objc private func backgroundChanged() {
         var t = Theme.load()
         t.background = PaneBackground(rawValue: backgroundSegment.selectedSegment) ?? .glass
@@ -911,6 +1303,7 @@ final class MainWindowController: NSWindowController,
         var t = Theme.load()
         t.autoFit = autoFitCheck.state == .on
         t.useShadow = shadowCheck.state == .on
+        t.hairline = hairlineCheck.state == .on
         t.save()
         pane.layoutAndRender()
         refreshPreview()

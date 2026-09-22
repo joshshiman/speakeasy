@@ -141,18 +141,71 @@ final class PaneGrip: NSView {
     }
 }
 
-/// Dashed outline shown while the pane is grabbable.
-final class PaneOutlineView: NSView {
-    var radius: CGFloat = 18 { didSet { needsDisplay = true } }
+// MARK: - Pane outline shape
+
+/// The pane's silhouette: a rounded rectangle, optionally with a bite taken
+/// out of the top edge for the camera housing so the notch shows through.
+struct PaneShape {
+    var size: NSSize
+    var radius: CGFloat
+    /// Notch cut-out in pane-local coordinates, flush with the top edge.
+    var notch: NSRect?
+
+    func path() -> CGPath {
+        let rect = NSRect(origin: .zero, size: size)
+        let outer = CGPath(roundedRect: rect, cornerWidth: radius,
+                           cornerHeight: radius, transform: nil)
+        guard let notch, notch.width > 1, notch.height > 1 else { return outer }
+
+        // Even-odd: the outer shape minus the notch. The bite is pushed well
+        // above the top edge so only its lower corners round off, reading as a
+        // bite out of the edge rather than an enclosed hole.
+        let bite = notch.offsetBy(dx: 0, dy: notch.height)
+        let combined = CGMutablePath()
+        combined.addPath(outer)
+        let inner = min(10, notch.height / 2, notch.width / 2)
+        combined.addPath(CGPath(roundedRect: bite, cornerWidth: inner,
+                                cornerHeight: inner, transform: nil))
+        return combined
+    }
+}
+
+/// Draws the hairline edge and, while the pane is grabbable, a dashed outline.
+/// Both follow the notch cut-out, which a layer border could not.
+///
+/// Strokes through CGContext rather than NSBezierPath: NSBezierPath(cgPath:)
+/// only exists on macOS 14 and up.
+final class PaneEdgeView: NSView {
+    var shape = PaneShape(size: .zero, radius: 18, notch: nil) {
+        didSet { needsDisplay = true }
+    }
+    var hairline: NSColor? { didSet { needsDisplay = true } }
+    var showsGrabOutline = false { didSet { needsDisplay = true } }
 
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1),
-                                xRadius: radius, yRadius: radius)
-        path.lineWidth = 2
-        let dash: [CGFloat] = [6, 4]
-        path.setLineDash(dash, count: dash.count, phase: 0)
-        NSColor.controlAccentColor.setStroke()
-        path.stroke()
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let path = shape.path()
+
+        if let hairline {
+            ctx.saveGState()
+            ctx.clip(to: bounds)
+            ctx.addPath(path)
+            ctx.setStrokeColor(hairline.cgColor)
+            ctx.setLineWidth(1)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        if showsGrabOutline {
+            ctx.saveGState()
+            ctx.clip(to: bounds)
+            ctx.addPath(path)
+            ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+            ctx.setLineWidth(2)
+            ctx.setLineDash(phase: 0, lengths: [6, 4])
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
     }
 }
 
@@ -174,7 +227,11 @@ final class PaneController: NSObject, NSWindowDelegate {
     private let peekLabel = NSTextField(labelWithString: "")
     private let scrollHint = NSTextField(labelWithString: "")
 
-    private let outline = PaneOutlineView()
+    /// Everything visual lives inside this, so one layer mask gives the whole
+    /// pane its silhouette including the notch bite.
+    private let shapeHost = NSView()
+    private let shapeMask = CAShapeLayer()
+    private let edge = PaneEdgeView()
     private let grip = PaneGrip()
 
     private var builtBackground: PaneBackground?
@@ -185,12 +242,24 @@ final class PaneController: NSObject, NSWindowDelegate {
 
     var onFrameChange: (() -> Void)?
     var onVisibilityChange: (() -> Void)?
+    var onAutoScrollChange: (() -> Void)?
 
     // Scrolling within the current page
     private var scrollOffset: CGFloat = 0
     private var maxScroll: CGFloat = 0
     private var lineHeight: CGFloat = 20
     private var renderedPageKey = ""
+
+    /// Cached during layout so scrolling can move the text without redoing the
+    /// auto-fit measurement, which matters at 30 frames a second.
+    private var bodyAvailable: CGFloat = 0
+    private var bodyContentH: CGFloat = 0
+    private var hintFont = NSFont.systemFont(ofSize: 10)
+    private var hintColor = NSColor.white
+    private var hintShadow = false
+
+    private var autoScrollTimer: Timer?
+    private(set) var isAutoScrolling = false
 
     var canScroll: Bool { maxScroll > 0.5 }
 
@@ -220,10 +289,13 @@ final class PaneController: NSObject, NSWindowDelegate {
         content.addSubview(peekLabel)
         content.addSubview(scrollHint)
 
+        shapeHost.wantsLayer = true
+        shapeMask.fillRule = .evenOdd
+        shapeHost.layer?.mask = shapeMask
+
         let host = NSView(frame: window.contentRect(forFrameRect: window.frame))
         window.contentView = host
 
-        outline.isHidden = true
         grip.isHidden = true
         grip.onResized = { [weak self] in
             guard let self else { return }
@@ -281,16 +353,20 @@ final class PaneController: NSObject, NSWindowDelegate {
         case .blur:
             container = PaneController.blurView()
             container.addSubview(content)
-        case .solid:
+        case .tint:
+            // Just a translucent layer. No material, so nothing behind the
+            // pane is blurred or dimmed beyond the fill itself.
             let v = NSView()
             v.wantsLayer = true
             container = v
             container.addSubview(content)
         }
 
-        host.addSubview(container)
-        // Outline and grip sit above the material, not inside it.
-        host.addSubview(outline)
+        shapeHost.addSubview(container)
+        host.addSubview(shapeHost)
+        // Edge and grip sit above the material, and outside the mask so the
+        // hairline is not clipped in half by its own silhouette.
+        host.addSubview(edge)
         host.addSubview(grip)
         backgroundView = container
     }
@@ -305,30 +381,30 @@ final class PaneController: NSObject, NSWindowDelegate {
         return v
     }
 
+    /// Corner rounding and the notch bite come from the shapeHost mask, so the
+    /// background views deliberately do no shaping of their own.
     private func styleBackground(_ theme: Theme) {
         guard let bg = backgroundView else { return }
-        let mode = theme.background.effective
-        let radius = theme.corner
-
-        switch mode {
+        switch theme.background.effective {
         case .glass:
             if #available(macOS 26.0, *), let glass = bg as? NSGlassEffectView {
-                glass.cornerRadius = radius
+                glass.cornerRadius = 0
                 glass.tintColor = theme.tint.alphaComponent > 0.01 ? theme.tint : nil
             }
         case .blur:
-            if let effect = bg as? NSVisualEffectView {
-                effect.wantsLayer = true
-                effect.layer?.cornerRadius = radius
-                effect.layer?.masksToBounds = true
-                effect.maskImage = nil
-            }
             applyTintOverlay(theme)
-        case .solid:
-            bg.layer?.cornerRadius = radius
-            bg.layer?.masksToBounds = true
+        case .tint:
             bg.layer?.backgroundColor = theme.tint.cgColor
         }
+    }
+
+    /// The faint light edge real Mac panels have. Keyed off the fill's
+    /// brightness so it reads correctly on a light tint too.
+    private func hairlineColor(_ theme: Theme) -> NSColor? {
+        guard theme.hairline else { return nil }
+        return Contrast.luminance(theme.tint) > 0.35
+            ? NSColor.black.withAlphaComponent(0.16)
+            : NSColor.white.withAlphaComponent(0.18)
     }
 
     /// Blur mode gets its tint from a coloured layer under the content.
@@ -351,24 +427,109 @@ final class PaneController: NSObject, NSWindowDelegate {
 
     // MARK: Frame
 
-    static var screenFrame: NSRect {
-        (NSScreen.main ?? NSScreen.screens.first)?.frame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    static var mainScreen: NSScreen? {
+        NSScreen.main ?? NSScreen.screens.first
     }
 
-    func defaultFrame() -> NSRect {
+    static var screenFrame: NSRect {
+        mainScreen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    /// The camera housing, in screen coordinates, or nil on a display without
+    /// one. Derived from the safe area and the two areas beside the housing,
+    /// so there is nothing model-specific hardcoded.
+    static func notchRect(on screen: NSScreen) -> NSRect? {
+        let inset = screen.safeAreaInsets.top
+        guard inset > 0,
+              let left = screen.auxiliaryTopLeftArea,
+              let right = screen.auxiliaryTopRightArea,
+              right.minX > left.maxX else { return nil }
+        let f = screen.frame
+        return NSRect(x: left.maxX, y: f.maxY - inset,
+                      width: right.minX - left.maxX, height: inset)
+    }
+
+    static var hasNotch: Bool {
+        guard let screen = mainScreen else { return false }
+        return notchRect(on: screen) != nil
+    }
+
+    // MARK: Position
+
+    var position: PanePosition {
+        get {
+            PanePosition(rawValue: UserDefaults.standard.integer(forKey: PrefKey.panePosition))
+                ?? (PaneController.hasNotch ? .underCamera : .bottom)
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: PrefKey.panePosition)
+        }
+    }
+
+    func setPosition(_ p: PanePosition) {
+        position = p
+        applyFrame()
+        layoutAndRender()
+        onFrameChange?()
+    }
+
+    func bottomFrame() -> NSRect {
         let f = PaneController.screenFrame
         let w = min(920, f.width * 0.66)
         return NSRect(x: f.midX - w / 2, y: f.minY + 40, width: w, height: 170)
     }
 
-    func loadFrame() -> NSRect {
+    /// Hugging the notch: the pane rises to the very top of the screen either
+    /// side of the camera housing. On a display without one it tucks just under
+    /// the menu bar instead, which is the same idea near the same eye-line.
+    func underCameraFrame() -> NSRect {
+        guard let screen = PaneController.mainScreen else { return bottomFrame() }
+        let f = screen.frame
+        let bodyHeight: CGFloat = 150
+
+        if let notch = PaneController.notchRect(on: screen) {
+            let width = min(max(notch.width + 440, 560), f.width * 0.62)
+            let height = bodyHeight + notch.height
+            return NSRect(x: notch.midX - width / 2,
+                          y: f.maxY - height,
+                          width: width, height: height)
+        }
+
+        let visible = screen.visibleFrame
+        let width = min(max(f.width * 0.42, 560), 820)
+        return NSRect(x: f.midX - width / 2,
+                      y: visible.maxY - bodyHeight - 8,
+                      width: width, height: bodyHeight)
+    }
+
+    func savedFrame() -> NSRect {
         let d = UserDefaults.standard
-        guard d.bool(forKey: PrefKey.hasCustomFrame) else { return defaultFrame() }
-        return clamped(NSRect(x: d.double(forKey: PrefKey.frameX),
-                              y: d.double(forKey: PrefKey.frameY),
-                              width: d.double(forKey: PrefKey.frameW),
-                              height: d.double(forKey: PrefKey.frameH)))
+        guard d.bool(forKey: PrefKey.hasCustomFrame) else { return bottomFrame() }
+        return NSRect(x: d.double(forKey: PrefKey.frameX),
+                      y: d.double(forKey: PrefKey.frameY),
+                      width: d.double(forKey: PrefKey.frameW),
+                      height: d.double(forKey: PrefKey.frameH))
+    }
+
+    func loadFrame() -> NSRect {
+        switch position {
+        case .underCamera: return clamped(underCameraFrame())
+        case .bottom:      return clamped(bottomFrame())
+        case .custom:      return clamped(savedFrame())
+        }
+    }
+
+    /// The notch bite in pane-local coordinates, if the pane is actually tucked
+    /// against the top of a screen that has a camera housing.
+    private func localNotch(for frame: NSRect) -> NSRect? {
+        guard let screen = PaneController.mainScreen,
+              let notch = PaneController.notchRect(on: screen) else { return nil }
+        // Only bite when the pane really reaches the top edge.
+        guard abs(frame.maxY - screen.frame.maxY) < 2 else { return nil }
+        let x = notch.minX - frame.minX
+        guard x > 4, x + notch.width < frame.width - 4 else { return nil }
+        return NSRect(x: x, y: frame.height - notch.height,
+                      width: notch.width, height: notch.height)
     }
 
     func clamped(_ rect: NSRect) -> NSRect {
@@ -400,6 +561,8 @@ final class PaneController: NSObject, NSWindowDelegate {
         onFrameChange?()
     }
 
+    /// Moving or resizing the pane by hand makes the position Custom. Without
+    /// this, the next reposition would snap your pane back and feel broken.
     func saveFrame() {
         let d = UserDefaults.standard
         let f = window.frame
@@ -408,10 +571,12 @@ final class PaneController: NSObject, NSWindowDelegate {
         d.set(Double(f.width), forKey: PrefKey.frameW)
         d.set(Double(f.height), forKey: PrefKey.frameH)
         d.set(true, forKey: PrefKey.hasCustomFrame)
+        position = .custom
     }
 
     func resetFrame() {
         UserDefaults.standard.set(false, forKey: PrefKey.hasCustomFrame)
+        position = PaneController.hasNotch ? .underCamera : .bottom
         applyFrame()
         layoutAndRender()
         onFrameChange?()
@@ -447,7 +612,7 @@ final class PaneController: NSObject, NSWindowDelegate {
         isGrabbable = on
         window.ignoresMouseEvents = !on
         window.isMovableByWindowBackground = on
-        outline.isHidden = !on
+        edge.showsGrabOutline = on
         grip.isHidden = !on
         layoutAndRender()
     }
@@ -455,12 +620,70 @@ final class PaneController: NSObject, NSWindowDelegate {
     // MARK: Scrolling
 
     func scrollBy(_ direction: Int) {
+        // Taking manual control stops the automatic scroll.
+        stopAutoScroll()
         guard canScroll else { return }
         let lines = max(1, CGFloat(UserDefaults.standard.double(forKey: PrefKey.scrollLines)))
         let next = min(max(scrollOffset + lineHeight * lines * CGFloat(direction), 0), maxScroll)
         guard abs(next - scrollOffset) > 0.01 else { return }
         scrollOffset = next
-        layoutAndRender()
+        applyScrollOffset()
+    }
+
+    /// Cheap path: reposition the text and restate the indicator, no remeasuring.
+    private func applyScrollOffset() {
+        withoutAnimation {
+            var f = bodyLabel.frame
+            f.origin.y = bodyAvailable - bodyContentH + scrollOffset
+            bodyLabel.frame = f
+            scrollHint.attributedStringValue = Renderer.line(
+                scrollGlyph(), font: hintFont,
+                color: hintColor, shadow: hintShadow, alignment: .right)
+        }
+    }
+
+    // MARK: Auto-scroll
+
+    func toggleAutoScroll() {
+        isAutoScrolling ? stopAutoScroll() : startAutoScroll()
+    }
+
+    func startAutoScroll() {
+        guard !isAutoScrolling else { return }
+        if !isVisible { show() }
+        guard canScroll else { return }
+        // Already at the end: start over rather than doing nothing visible.
+        if scrollOffset >= maxScroll - 0.5 { scrollOffset = 0 }
+
+        isAutoScrolling = true
+        let tick = 1.0 / 30.0
+        autoScrollTimer = Timer.scheduledTimer(withTimeInterval: tick,
+                                              repeats: true) { [weak self] _ in
+            self?.advanceAutoScroll(by: tick)
+        }
+        applyScrollOffset()
+        onAutoScrollChange?()
+    }
+
+    func stopAutoScroll() {
+        guard isAutoScrolling else { return }
+        autoScrollTimer?.invalidate()
+        autoScrollTimer = nil
+        isAutoScrolling = false
+        applyScrollOffset()
+        onAutoScrollChange?()
+    }
+
+    private func advanceAutoScroll(by seconds: Double) {
+        let speed = max(4, UserDefaults.standard.double(forKey: PrefKey.autoScrollSpeed))
+        let next = scrollOffset + CGFloat(speed * seconds)
+        if next >= maxScroll {
+            scrollOffset = maxScroll
+            stopAutoScroll()
+            return
+        }
+        scrollOffset = next
+        applyScrollOffset()
     }
 
     // MARK: Rendering
@@ -475,11 +698,21 @@ final class PaneController: NSObject, NSWindowDelegate {
             let bounds = host.bounds
             window.alphaValue = theme.opacity
 
+            shapeHost.frame = bounds
             backgroundView?.frame = bounds
-            outline.frame = bounds
-            outline.radius = theme.corner
             content.frame = bounds
             styleBackground(theme)
+
+            // Silhouette: rounded rect, with a bite for the camera housing when
+            // the pane is tucked against the top of a notched screen.
+            let notch = localNotch(for: window.frame)
+            let shape = PaneShape(size: bounds.size, radius: theme.corner, notch: notch)
+            shapeMask.frame = bounds
+            shapeMask.path = shape.path()
+
+            edge.frame = bounds
+            edge.shape = shape
+            edge.hairline = hairlineColor(theme)
 
             let page = store.current
             let title = page?.title ?? ""
@@ -490,10 +723,27 @@ final class PaneController: NSObject, NSWindowDelegate {
             if key != renderedPageKey {
                 renderedPageKey = key
                 scrollOffset = 0
+                // Changing page cancels an automatic scroll: it belongs to the
+                // page you started it on.
+                if isAutoScrolling {
+                    autoScrollTimer?.invalidate()
+                    autoScrollTimer = nil
+                    isAutoScrolling = false
+                    DispatchQueue.main.async { [weak self] in self?.onAutoScrollChange?() }
+                }
             }
 
             let pad = theme.padding
             let innerW = max(40, bounds.width - pad * 2)
+            let notchInset = notch?.height ?? 0
+
+            // With a notch, the strips either side of the camera housing are
+            // dead space, so the heading goes in the left one and the page dots
+            // in the right one. The body then gets the full width below, and
+            // gains back the vertical room a separate header row would cost.
+            let flanks = notch != nil
+                && (notch!.minX - pad) > 90
+                && (bounds.width - pad - notch!.maxX) > 60
 
             // Peek row along the bottom edge.
             let peekFont = theme.bodyFont(size: max(9, theme.fontSize * 0.62))
@@ -512,9 +762,14 @@ final class PaneController: NSObject, NSWindowDelegate {
 
             while true {
                 let headFont = theme.headingFont(size: size + 2)
-                headerH = title.isEmpty ? 0 : ceil(headFont.ascender - headFont.descender) + 5
+                // In flank mode the heading lives beside the notch, so it costs
+                // no vertical space at all.
+                headerH = (flanks || title.isEmpty)
+                    ? 0 : ceil(headFont.ascender - headFont.descender) + 5
                 let gap: CGFloat = headerH > 0 ? 4 : 0
-                let avail = bounds.height - pad * 2 - headerH - gap - peekH - peekGap
+                let topPad: CGFloat = flanks ? 4 : pad
+                let avail = bounds.height - notchInset - topPad - pad
+                    - headerH - gap - peekH - peekGap
 
                 attr = Renderer.body(text, size: size, theme: theme)
                 let measured = attr.boundingRect(
@@ -526,33 +781,60 @@ final class PaneController: NSObject, NSWindowDelegate {
                 size -= 0.5
             }
 
-            // Heading and dots share the top row.
             dots.total = store.pages.count
             dots.current = store.index
             dots.color = theme.text
             let dotsW = dots.intrinsicWidth
             let dotsH: CGFloat = 12
 
-            let topY = bounds.height - pad
-            let headerY = topY - max(headerH, dotsH)
-            let headerRowH = max(headerH, dotsH)
-
             headingLabel.isHidden = title.isEmpty
-            headingLabel.attributedStringValue = Renderer.line(
-                title,
-                font: theme.headingFont(size: size + 2),
-                color: theme.heading,
-                shadow: theme.useShadow)
-            headingLabel.frame = NSRect(x: pad, y: headerY,
-                                        width: max(10, innerW - dotsW - 12),
-                                        height: headerRowH)
+            let bodyTop: CGFloat
 
-            dots.frame = NSRect(x: bounds.width - pad - dotsW,
-                                y: headerY + (headerRowH - dotsH) / 2,
-                                width: dotsW, height: dotsH)
+            if flanks, let notch {
+                // Heading in the left flank, dots in the right flank, both
+                // vertically centred on the notch row.
+                let rowY = bounds.height - notchInset
+                let flankFont = theme.headingFont(
+                    size: min(size + 1, max(11, notchInset - 14)))
+                let flankH = ceil(flankFont.ascender - flankFont.descender)
+
+                headingLabel.attributedStringValue = Renderer.line(
+                    title, font: flankFont, color: theme.heading,
+                    shadow: theme.useShadow)
+                headingLabel.frame = NSRect(
+                    x: pad, y: rowY + (notchInset - flankH) / 2,
+                    width: max(10, notch.minX - pad - 10), height: flankH)
+
+                let rightEdge = bounds.width - pad
+                let rightStart = notch.maxX + 10
+                dots.frame = NSRect(
+                    x: max(rightStart, rightEdge - dotsW),
+                    y: rowY + (notchInset - dotsH) / 2,
+                    width: min(dotsW, rightEdge - rightStart), height: dotsH)
+
+                bodyTop = rowY - 4
+            } else {
+                let topY = bounds.height - pad - notchInset
+                let headerRowH = max(headerH, dotsH)
+                let headerY = topY - headerRowH
+
+                headingLabel.attributedStringValue = Renderer.line(
+                    title,
+                    font: theme.headingFont(size: size + 2),
+                    color: theme.heading,
+                    shadow: theme.useShadow)
+                headingLabel.frame = NSRect(x: pad, y: headerY,
+                                            width: max(10, innerW - dotsW - 12),
+                                            height: headerRowH)
+
+                dots.frame = NSRect(x: bounds.width - pad - dotsW,
+                                    y: headerY + (headerRowH - dotsH) / 2,
+                                    width: dotsW, height: dotsH)
+
+                bodyTop = title.isEmpty ? topY : headerY - 4
+            }
 
             // Body, clipped so overflow can scroll rather than spill.
-            let bodyTop = title.isEmpty ? topY : headerY - 4
             let bodyBottom = pad + peekH + peekGap
             let available = max(10, bodyTop - bodyBottom)
 
@@ -564,6 +846,8 @@ final class PaneController: NSObject, NSWindowDelegate {
             maxScroll = max(0, contentH - available)
             scrollOffset = min(max(scrollOffset, 0), maxScroll)
             lineHeight = max(8, size * (1 + theme.lineSpacing))
+            bodyAvailable = available
+            bodyContentH = contentH
 
             bodyLabel.attributedStringValue = attr
             bodyClip.frame = NSRect(x: pad, y: bodyBottom, width: innerW, height: available)
@@ -585,12 +869,14 @@ final class PaneController: NSObject, NSWindowDelegate {
                     color: theme.text.withAlphaComponent(0.45),
                     shadow: theme.useShadow)
 
+                hintFont = peekFont
+                hintColor = theme.text.withAlphaComponent(0.55)
+                hintShadow = theme.useShadow
+
                 let hintText = scrollGlyph()
                 scrollHint.attributedStringValue = Renderer.line(
-                    hintText, font: peekFont,
-                    color: theme.text.withAlphaComponent(0.55),
-                    shadow: theme.useShadow,
-                    alignment: .right)
+                    hintText, font: hintFont, color: hintColor,
+                    shadow: hintShadow, alignment: .right)
 
                 let hintW: CGFloat = hintText.isEmpty ? 0 : 22
                 peekLabel.frame = NSRect(x: pad, y: pad,
@@ -609,6 +895,7 @@ final class PaneController: NSObject, NSWindowDelegate {
     }
 
     private func scrollGlyph() -> String {
+        if isAutoScrolling { return "\u{25B6}" }
         guard canScroll else { return "" }
         let more = scrollOffset < maxScroll - 0.5
         let less = scrollOffset > 0.5
@@ -633,6 +920,7 @@ final class PaneController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        stopAutoScroll()
         window.orderOut(nil)
         UserDefaults.standard.set(false, forKey: PrefKey.paneVisible)
         onVisibilityChange?()

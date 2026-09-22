@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         registerDefaults()
+        // Earlier versions kept one file loose in Documents; give it a folder.
+        store.migrateLegacyFileIfNeeded()
 
         pane = PaneController(store: store)
         main = MainWindowController(store: store, pane: pane)
@@ -36,6 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         pane.onFrameChange = { [weak self] in
             self?.main.reloadLayoutControls()
+        }
+        pane.onAutoScrollChange = { [weak self] in
+            self?.rebuildStatusMenu()
         }
 
         buildMainMenu()
@@ -73,11 +78,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func registerDefaults() {
         var defaults: [String: Any] = [
             PrefKey.notesPath: NotesStore.defaultPath,
+            PrefKey.deckFolder: NotesStore.defaultFolder,
             PrefKey.paneVisible: true,
             PrefKey.showQuickStart: true,
             PrefKey.inspectorCollapsed: false,
             PrefKey.hasCustomFrame: false,
             PrefKey.scrollLines: 3.0,
+            PrefKey.autoScrollSpeed: 22.0,
+            // Under the camera on a Mac that has a notch, bottom otherwise.
+            PrefKey.panePosition: (PaneController.hasNotch
+                                   ? PanePosition.underCamera
+                                   : PanePosition.bottom).rawValue,
         ]
         defaults.merge(Theme.factoryDefaults) { a, _ in a }
         UserDefaults.standard.register(defaults: defaults)
@@ -93,8 +104,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mgr.handlers[HotKeyID.toggle.rawValue] = { [weak self] in self?.togglePane() }
         mgr.handlers[HotKeyID.scrollDown.rawValue] = { [weak self] in self?.scrollDown() }
         mgr.handlers[HotKeyID.scrollUp.rawValue] = { [weak self] in self?.scrollUp() }
+        mgr.handlers[HotKeyID.autoScroll.rawValue] = { [weak self] in self?.toggleAutoScroll() }
+
+        var failed: [HotKeyID] = []
         for id in HotKeyID.allCases {
-            mgr.register(id: id.rawValue, hotKey: HotKeyID.current(id))
+            if !mgr.register(id: id.rawValue, hotKey: HotKeyID.current(id)) {
+                failed.append(id)
+            }
+        }
+        if !failed.isEmpty { warnAboutTakenHotKeys(failed) }
+    }
+
+    /// Something else on the system already owns these. Ctrl-Opt-Space in
+    /// particular is macOS's default "select next input source", so say so
+    /// rather than leaving a hotkey that silently does nothing.
+    private func warnAboutTakenHotKeys(_ ids: [HotKeyID]) {
+        let list = ids.map { "\(HotKeyID.current($0).displayString)  \($0.label)" }
+            .joined(separator: "\n")
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.messageText = ids.count == 1
+                ? "One hotkey could not be registered"
+                : "\(ids.count) hotkeys could not be registered"
+            alert.informativeText = """
+            \(list)
+
+            Another app or a macOS shortcut already owns these. Ctrl-Opt-Space \
+            is macOS's default for "Select next source in Input menu" \
+            (System Settings, Keyboard, Keyboard Shortcuts, Input Sources).
+
+            Free it there, or pick a different combination in Settings.
+            """
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Open Settings")
+            alert.addButton(withTitle: "Later")
+            if alert.runModal() == .alertFirstButtonReturn {
+                self.openSettings()
+            }
         }
     }
 
@@ -150,6 +196,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pagesMenu.addItem(item("Next Page", #selector(nextPage), key: "]"))
         pagesMenu.addItem(item("Previous Page", #selector(previousPage), key: "["))
         pagesMenu.addItem(.separator())
+        pagesMenu.addItem(item("Import from PowerPoint\u{2026}",
+                               #selector(importPowerPoint)))
+        pagesMenu.addItem(.separator())
         pagesMenu.addItem(item("Save Now", #selector(saveNow), key: "s"))
         pagesMenu.addItem(item("Open Notes File in External Editor",
                                #selector(openExternally)))
@@ -167,7 +216,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       key: keyChar(NSUpArrowFunctionKey))
         up.keyEquivalentModifierMask = [.command]
         paneMenu.addItem(up)
+        paneMenu.addItem(item("Auto-Scroll", #selector(toggleAutoScroll), key: " "))
         paneMenu.addItem(.separator())
+        paneMenu.addItem(item("Move Under Camera", #selector(paneUnderCamera)))
+        paneMenu.addItem(item("Move To Bottom", #selector(paneBottom)))
         paneMenu.addItem(item("Reset Pane Position", #selector(resetPane)))
 
         let windowItem = NSMenuItem()
@@ -232,6 +284,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 HotKeyID.current(.scrollDown)))
             menu.addItem(hinted("Scroll Up", #selector(scrollUp),
                                 HotKeyID.current(.scrollUp)))
+            menu.addItem(hinted(pane.isAutoScrolling ? "Stop Auto-Scroll" : "Auto-Scroll",
+                                #selector(toggleAutoScroll),
+                                HotKeyID.current(.autoScroll)))
         }
 
         if pages.count > 1 {
@@ -285,8 +340,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rebuildStatusMenu()
     }
 
+    @objc private func toggleAutoScroll() {
+        pane.toggleAutoScroll()
+        rebuildStatusMenu()
+    }
+
     @objc private func resetPane() {
         pane.resetFrame()
+        main.reloadLayoutControls()
+    }
+
+    @objc private func paneUnderCamera() {
+        if !pane.isVisible { pane.show() }
+        pane.setPosition(.underCamera)
+        main.reloadLayoutControls()
+    }
+
+    @objc private func paneBottom() {
+        if !pane.isVisible { pane.show() }
+        pane.setPosition(.bottom)
         main.reloadLayoutControls()
     }
 
@@ -301,6 +373,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func saveNow() { store.saveNow() }
+
+    @objc private func importPowerPoint() {
+        main.present()
+        main.importPowerPoint()
+    }
 
     @objc private func openExternally() {
         store.saveNow()

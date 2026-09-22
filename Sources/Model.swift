@@ -12,11 +12,15 @@ import Carbon.HIToolbox
 
 enum PrefKey {
     static let notesPath = "notesPath"
+    static let deckFolder = "deckFolder"
+    static let didMigrateDecks = "didMigrateDecks"
     static let paneVisible = "paneVisible"
     static let showQuickStart = "showQuickStart"
     static let inspectorCollapsed = "inspectorCollapsed"
+    static let didPlaceMainWindow = "didPlaceMainWindow"
 
     // Pane frame
+    static let panePosition = "panePosition"
     static let hasCustomFrame = "hasCustomFrame"
     static let frameX = "frameX"
     static let frameY = "frameY"
@@ -39,7 +43,9 @@ enum PrefKey {
     static let lineSpacing = "lineSpacing"
     static let paraSpacing = "paraSpacing"
     static let useShadow = "useShadow"
+    static let hairline = "hairline"
     static let scrollLines = "scrollLines"
+    static let autoScrollSpeed = "autoScrollSpeed"
 
     static func hotKeyCode(_ id: UInt32) -> String { "hk_\(id)_code" }
     static func hotKeyMods(_ id: UInt32) -> String { "hk_\(id)_mods" }
@@ -53,6 +59,7 @@ enum HotKeyID: UInt32, CaseIterable {
     case toggle = 3
     case scrollDown = 4
     case scrollUp = 5
+    case autoScroll = 6
 
     var label: String {
         switch self {
@@ -61,6 +68,7 @@ enum HotKeyID: UInt32, CaseIterable {
         case .toggle:     return "Show or hide the pane"
         case .scrollDown: return "Scroll down in page"
         case .scrollUp:   return "Scroll up in page"
+        case .autoScroll: return "Start or stop auto-scroll"
         }
     }
 
@@ -72,6 +80,9 @@ enum HotKeyID: UInt32, CaseIterable {
         case .toggle:     return HotKey(keyCode: 4,   mods: ctrlOpt) // H
         case .scrollDown: return HotKey(keyCode: 125, mods: ctrlOpt) // Down
         case .scrollUp:   return HotKey(keyCode: 126, mods: ctrlOpt) // Up
+        // Note: macOS may already use Ctrl-Opt-Space for "Select next source in
+        // Input menu". If registration fails, that is why.
+        case .autoScroll: return HotKey(keyCode: 49,  mods: ctrlOpt) // Space
         }
     }
 
@@ -258,21 +269,46 @@ enum FontWeightOption: Int, CaseIterable {
     }
 }
 
-enum PaneBackground: Int, CaseIterable {
-    case glass = 0
-    case blur = 1
-    case solid = 2
+enum PanePosition: Int, CaseIterable {
+    /// Directly under the camera, so you read notes while looking at the lens.
+    case underCamera = 0
+    case bottom = 1
+    /// Wherever you dragged it. Set automatically when you move the pane.
+    case custom = 2
 
     var title: String {
         switch self {
-        case .glass: return "Liquid Glass"
+        case .underCamera: return "Under camera"
+        case .bottom:      return "Bottom"
+        case .custom:      return "Custom"
+        }
+    }
+}
+
+enum PaneBackground: Int, CaseIterable {
+    /// A plain translucent fill, like a standard Mac panel. No blur, so what
+    /// is behind the pane stays sharp and readable. This is the default.
+    case tint = 0
+    case blur = 1
+    case glass = 2
+
+    var title: String {
+        switch self {
+        case .tint:  return "See-through"
         case .blur:  return "Blur"
-        case .solid: return "Solid"
+        case .glass: return "Liquid Glass"
         }
     }
 
-    /// Liquid Glass needs macOS 26. Below that it quietly becomes Blur, which
-    /// also samples what is behind the window.
+    var detail: String {
+        switch self {
+        case .tint:  return "Translucent panel. Nothing behind it is blurred."
+        case .blur:  return "Frosted. Softens whatever is behind the pane."
+        case .glass: return "Refracts the desktop. Needs macOS 26."
+        }
+    }
+
+    /// Liquid Glass needs macOS 26. Below that it quietly becomes Blur.
     var effective: PaneBackground {
         if self == .glass, !PaneBackground.glassAvailable { return .blur }
         return self
@@ -304,15 +340,109 @@ extension UserDefaults {
     }
 }
 
+// MARK: - Contrast
+
+/// WCAG 2.1 relative luminance and contrast ratio.
+///
+/// The pane is translucent on purpose, so the colour behind the text is not
+/// known in advance. We therefore composite the fill over both white and black
+/// and report whichever case is worse: if that passes, any backdrop passes.
+enum Contrast {
+    /// WCAG AA for body text.
+    static let target: CGFloat = 4.5
+
+    static func luminance(_ color: NSColor) -> CGFloat {
+        guard let c = color.usingColorSpace(.sRGB) else { return 0 }
+        func channel(_ v: CGFloat) -> CGFloat {
+            v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel(c.redComponent)
+             + 0.7152 * channel(c.greenComponent)
+             + 0.0722 * channel(c.blueComponent)
+    }
+
+    static func ratio(_ a: NSColor, _ b: NSColor) -> CGFloat {
+        let la = luminance(a)
+        let lb = luminance(b)
+        let lighter = max(la, lb)
+        let darker = min(la, lb)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    /// Source-over composite of a translucent colour onto an opaque one.
+    static func composite(_ top: NSColor, over bottom: NSColor) -> NSColor {
+        guard let t = top.usingColorSpace(.sRGB),
+              let b = bottom.usingColorSpace(.sRGB) else { return top }
+        let a = t.alphaComponent
+        return NSColor(srgbRed: t.redComponent * a + b.redComponent * (1 - a),
+                       green: t.greenComponent * a + b.greenComponent * (1 - a),
+                       blue: t.blueComponent * a + b.blueComponent * (1 - a),
+                       alpha: 1)
+    }
+
+    /// Worst-case ratio for `text` drawn on `fill`, across any backdrop.
+    static func worstCase(text: NSColor, fill: NSColor) -> CGFloat {
+        let backdrops = [NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
+                         NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)]
+        return backdrops.map { backdrop -> CGFloat in
+            let bg = composite(fill, over: backdrop)
+            return ratio(composite(text, over: bg), bg)
+        }.min() ?? 0
+    }
+
+    /// Nudge `text` toward white or black until it clears the target, or give
+    /// up and return the best we found.
+    static func improved(text: NSColor, fill: NSColor) -> NSColor {
+        guard let base = text.usingColorSpace(.sRGB) else { return text }
+        let white = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: base.alphaComponent)
+        let black = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: base.alphaComponent)
+
+        // Head toward whichever extreme is more promising.
+        let towardWhite = worstCase(text: white, fill: fill)
+            >= worstCase(text: black, fill: fill)
+        let goal = towardWhite ? white : black
+
+        var best = base
+        var bestRatio = worstCase(text: base, fill: fill)
+        var t: CGFloat = 0
+        while t <= 1.0001 {
+            guard let mix = base.blended(withFraction: t, of: goal)?
+                .usingColorSpace(.sRGB) else { break }
+            let candidate = NSColor(srgbRed: mix.redComponent,
+                                    green: mix.greenComponent,
+                                    blue: mix.blueComponent,
+                                    alpha: base.alphaComponent)
+            let r = worstCase(text: candidate, fill: fill)
+            if r > bestRatio {
+                bestRatio = r
+                best = candidate
+            }
+            if r >= target { return candidate }
+            t += 0.04
+        }
+        return best
+    }
+
+    static func describe(_ r: CGFloat) -> String {
+        String(format: "%.1f:1", r)
+    }
+
+    static func passes(_ r: CGFloat) -> Bool { r >= target }
+}
+
 // MARK: - Theme
 
 struct Theme {
-    var background: PaneBackground = .glass
+    var background: PaneBackground = .tint
     var opacity: CGFloat = 1.0
-    /// Tint over glass/blur, or the fill colour in Solid mode.
-    var tint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.28)
-    var text = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.96)
-    var heading = NSColor(srgbRed: 0.48, green: 0.76, blue: 1.0, alpha: 1.0)
+    /// The fill. Deliberately a translucent near-black in the tone macOS uses
+    /// for dark panels, so the pane reads as part of the system rather than a
+    /// black box, and you can still see your product through it.
+    var tint = NSColor(srgbRed: 0.13, green: 0.13, blue: 0.14, alpha: 0.26)
+    var text = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1.0)
+    var heading = NSColor(srgbRed: 0.55, green: 0.80, blue: 1.0, alpha: 1.0)
+    /// Hairline edge, the way real Mac panels are drawn.
+    var hairline = true
     var fontSize: CGFloat = 17
     var minFontSize: CGFloat = 11
     var autoFit = true
@@ -355,6 +485,7 @@ struct Theme {
         t.lineSpacing = CGFloat(d.double(forKey: PrefKey.lineSpacing))
         t.paraSpacing = CGFloat(d.double(forKey: PrefKey.paraSpacing))
         t.useShadow = d.bool(forKey: PrefKey.useShadow)
+        t.hairline = d.bool(forKey: PrefKey.hairline)
         return t
     }
 
@@ -375,6 +506,7 @@ struct Theme {
         d.set(Double(lineSpacing), forKey: PrefKey.lineSpacing)
         d.set(Double(paraSpacing), forKey: PrefKey.paraSpacing)
         d.set(useShadow, forKey: PrefKey.useShadow)
+        d.set(hairline, forKey: PrefKey.hairline)
     }
 
     static var factoryDefaults: [String: Any] {
@@ -392,6 +524,7 @@ struct Theme {
             PrefKey.lineSpacing: Double(t.lineSpacing),
             PrefKey.paraSpacing: Double(t.paraSpacing),
             PrefKey.useShadow: t.useShadow,
+            PrefKey.hairline: t.hairline,
         ]
         for (key, color) in [(PrefKey.tintColor, t.tint),
                              (PrefKey.textColor, t.text),
@@ -405,34 +538,34 @@ struct Theme {
     }
 
     static var presets: [(name: String, theme: Theme)] {
-        let glass = Theme()
+        // Dark panel: the default. Translucent, unblurred, system-toned.
+        let panel = Theme()
 
-        var dark = Theme()
-        dark.background = .blur
-        dark.tint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.35)
-        dark.corner = 14
+        // Light panel, for demos on pale interfaces.
+        var light = Theme()
+        light.tint = NSColor(srgbRed: 0.93, green: 0.93, blue: 0.95, alpha: 0.30)
+        light.text = NSColor(srgbRed: 0.08, green: 0.08, blue: 0.09, alpha: 1)
+        light.heading = NSColor(srgbRed: 0.00, green: 0.28, blue: 0.68, alpha: 1)
+        light.useShadow = false
 
+        // Barely there: almost no fill, leaning on the text shadow.
+        var barely = Theme()
+        barely.tint = NSColor(srgbRed: 0.10, green: 0.10, blue: 0.11, alpha: 0.10)
+        barely.text = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        barely.heading = NSColor(srgbRed: 0.72, green: 0.88, blue: 1.0, alpha: 1)
+        barely.weight = .semibold
+        barely.useShadow = true
+
+        // Nearly opaque, for when readability beats seeing through.
         var contrast = Theme()
-        contrast.background = .solid
-        contrast.tint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.96)
+        contrast.tint = NSColor(srgbRed: 0.08, green: 0.08, blue: 0.09, alpha: 0.94)
         contrast.text = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
         contrast.heading = NSColor(srgbRed: 1.0, green: 0.84, blue: 0.29, alpha: 1)
         contrast.useShadow = false
-        contrast.weight = .medium
-        contrast.corner = 10
+        contrast.corner = 12
 
-        var minimal = Theme()
-        minimal.background = .solid
-        minimal.tint = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0)
-        minimal.text = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
-        minimal.heading = NSColor(srgbRed: 0.72, green: 0.88, blue: 1.0, alpha: 1)
-        minimal.useShadow = true
-        minimal.weight = .semibold
-        minimal.corner = 0
-        minimal.padding = 10
-
-        return [("Glass", glass), ("Dark blur", dark),
-                ("High contrast", contrast), ("Minimal", minimal)]
+        return [("Dark panel", panel), ("Light panel", light),
+                ("Barely there", barely), ("High contrast", contrast)]
     }
 }
 
@@ -482,8 +615,126 @@ final class NotesStore {
         }
     }
 
+    static var defaultFolder: String {
+        (NSHomeDirectory() as NSString).appendingPathComponent("Documents/SpeakEasy Notes")
+    }
+
     static var defaultPath: String {
-        (NSHomeDirectory() as NSString).appendingPathComponent("Documents/speaker-notes.md")
+        (defaultFolder as NSString).appendingPathComponent("Notes.md")
+    }
+
+    // MARK: Decks (markdown files in a folder)
+
+    static let deckExtensions: Set<String> = ["md", "markdown", "txt"]
+
+    var deckFolder: String {
+        get {
+            UserDefaults.standard.string(forKey: PrefKey.deckFolder)
+                ?? (path as NSString).deletingLastPathComponent
+        }
+        set { UserDefaults.standard.set(newValue, forKey: PrefKey.deckFolder) }
+    }
+
+    var currentDeckName: String {
+        ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+    }
+
+    /// Markdown files in the deck folder, plus the current file if it lives
+    /// somewhere else, so the picker always shows what you have open.
+    func availableDecks() -> [String] {
+        let fm = FileManager.default
+        var found: [String] = []
+        if let names = try? fm.contentsOfDirectory(atPath: deckFolder) {
+            for name in names where NotesStore.deckExtensions
+                .contains((name as NSString).pathExtension.lowercased()) {
+                found.append((deckFolder as NSString).appendingPathComponent(name))
+            }
+        }
+        found.sort { a, b in
+            (a as NSString).lastPathComponent.localizedStandardCompare(
+                (b as NSString).lastPathComponent) == .orderedAscending
+        }
+        if !found.contains(path) { found.insert(path, at: 0) }
+        return found
+    }
+
+    /// One-time tidy-up: the first version kept a single file directly in
+    /// Documents. Move it into the decks folder so the picker has a home.
+    func migrateLegacyFileIfNeeded() {
+        let d = UserDefaults.standard
+        // A dedicated flag, not a nil check on deckFolder: that key has a
+        // registered default, so it is never nil.
+        guard !d.bool(forKey: PrefKey.didMigrateDecks) else { return }
+        d.set(true, forKey: PrefKey.didMigrateDecks)
+
+        let fm = FileManager.default
+        let legacy = (NSHomeDirectory() as NSString)
+            .appendingPathComponent("Documents/speaker-notes.md")
+        let folder = NotesStore.defaultFolder
+        guard fm.fileExists(atPath: legacy), !fm.fileExists(atPath: folder) else { return }
+
+        try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let destination = (folder as NSString).appendingPathComponent("Notes.md")
+        if (try? fm.moveItem(atPath: legacy, toPath: destination)) != nil {
+            d.set(destination, forKey: PrefKey.notesPath)
+            d.set(folder, forKey: PrefKey.deckFolder)
+        }
+    }
+
+    func switchToDeck(_ newPath: String) {
+        guard newPath != path else { return }
+        path = newPath
+    }
+
+    /// Unique path for `name` in the deck folder.
+    private func freshPath(for name: String) -> String {
+        let fm = FileManager.default
+        let safe = name.replacingOccurrences(of: "/", with: "-")
+        var candidate = (deckFolder as NSString)
+            .appendingPathComponent(safe).appending(".md")
+        var n = 2
+        while fm.fileExists(atPath: candidate) {
+            candidate = (deckFolder as NSString)
+                .appendingPathComponent("\(safe) \(n)").appending(".md")
+            n += 1
+        }
+        return candidate
+    }
+
+    @discardableResult
+    func createDeck(named name: String) -> Bool {
+        saveNow()
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: deckFolder, withIntermediateDirectories: true)
+        let target = freshPath(for: name.isEmpty ? "Untitled" : name)
+        guard (try? "# \(name)\n\n".write(toFile: target, atomically: true,
+                                         encoding: .utf8)) != nil else { return false }
+        path = target
+        return true
+    }
+
+    @discardableResult
+    func renameCurrentDeck(to name: String) -> Bool {
+        guard !name.isEmpty else { return false }
+        saveNow()
+        let fm = FileManager.default
+        let target = freshPath(for: name)
+        guard (try? fm.moveItem(atPath: path, toPath: target)) != nil else { return false }
+        UserDefaults.standard.set(target, forKey: PrefKey.notesPath)
+        lastStamp = nil
+        lastSize = -1
+        onChange?()
+        return true
+    }
+
+    @discardableResult
+    func duplicateCurrentDeck() -> Bool {
+        saveNow()
+        let fm = FileManager.default
+        let target = freshPath(for: currentDeckName + " copy")
+        guard (try? fm.copyItem(atPath: path, toPath: target)) != nil else { return false }
+        path = target
+        return true
     }
 
     // MARK: Lifecycle
@@ -556,6 +807,10 @@ final class NotesStore {
     }
 
     func serialize() -> String {
+        NotesStore.serialize(pages)
+    }
+
+    static func serialize(_ pages: [Page]) -> String {
         let chunks = pages.map { page -> String in
             var out = ""
             if !page.title.isEmpty { out += "# \(page.title)\n\n" }
@@ -563,6 +818,23 @@ final class NotesStore {
             return out.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return chunks.joined(separator: "\n\n---\n\n") + "\n"
+    }
+
+    /// Write a ready-made set of pages into a new deck and switch to it.
+    @discardableResult
+    func importDeck(named name: String, pages newPages: [Page]) -> Bool {
+        guard !newPages.isEmpty else { return false }
+        saveNow()
+        try? FileManager.default.createDirectory(atPath: deckFolder,
+                                               withIntermediateDirectories: true)
+        let target = freshPath(for: name)
+        guard (try? NotesStore.serialize(newPages)
+            .write(toFile: target, atomically: true, encoding: .utf8)) != nil else {
+            return false
+        }
+        index = 0
+        path = target
+        return true
     }
 
     static func parse(_ text: String) -> [Page] {
