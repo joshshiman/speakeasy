@@ -103,7 +103,7 @@ final class PaneGrip: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: 3, dy: 3)
-        NSColor.white.withAlphaComponent(0.85).setStroke()
+        NSColor(srgbRed: 0.50, green: 0.70, blue: 1, alpha: 0.80).setStroke()
         let line = NSBezierPath()
         line.lineWidth = 1.5
         line.lineCapStyle = .round
@@ -153,20 +153,42 @@ struct PaneShape {
 
     func path() -> CGPath {
         let rect = NSRect(origin: .zero, size: size)
-        let outer = CGPath(roundedRect: rect, cornerWidth: radius,
-                           cornerHeight: radius, transform: nil)
-        guard let notch, notch.width > 1, notch.height > 1 else { return outer }
+        guard let notch, notch.width > 1, notch.height > 1 else {
+            return CGPath(roundedRect: rect, cornerWidth: radius,
+                          cornerHeight: radius, transform: nil)
+        }
 
-        // Even-odd: the outer shape minus the notch. The bite is pushed well
-        // above the top edge so only its lower corners round off, reading as a
-        // bite out of the edge rather than an enclosed hole.
-        let bite = notch.offsetBy(dx: 0, dy: notch.height)
-        let combined = CGMutablePath()
-        combined.addPath(outer)
+        let x0 = rect.minX
+        let y0 = rect.minY
+        let x1 = rect.maxX
+        let y1 = rect.maxY
+        let radius = min(radius, min(size.width, size.height) / 2)
         let inner = min(10, notch.height / 2, notch.width / 2)
-        combined.addPath(CGPath(roundedRect: bite, cornerWidth: inner,
-                                cornerHeight: inner, transform: nil))
-        return combined
+        let path = CGMutablePath()
+
+        path.move(to: CGPoint(x: x0, y: y0 + radius))
+        path.addQuadCurve(to: CGPoint(x: x0 + radius, y: y0),
+                          control: CGPoint(x: x0, y: y0))
+        path.addLine(to: CGPoint(x: x1 - radius, y: y0))
+        path.addQuadCurve(to: CGPoint(x: x1, y: y0 + radius),
+                          control: CGPoint(x: x1, y: y0))
+        path.addLine(to: CGPoint(x: x1, y: y1))
+        path.addLine(to: CGPoint(x: notch.maxX + inner, y: y1))
+        path.addQuadCurve(to: CGPoint(x: notch.maxX, y: y1 - inner),
+                          control: CGPoint(x: notch.maxX, y: y1))
+        path.addLine(to: CGPoint(x: notch.maxX, y: notch.minY + inner))
+        path.addQuadCurve(to: CGPoint(x: notch.maxX - inner, y: notch.minY),
+                          control: CGPoint(x: notch.maxX, y: notch.minY))
+        path.addLine(to: CGPoint(x: notch.minX + inner, y: notch.minY))
+        path.addQuadCurve(to: CGPoint(x: notch.minX, y: notch.minY + inner),
+                          control: CGPoint(x: notch.minX, y: notch.minY))
+        path.addLine(to: CGPoint(x: notch.minX, y: y1 - inner))
+        path.addQuadCurve(to: CGPoint(x: notch.minX - inner, y: y1),
+                          control: CGPoint(x: notch.minX, y: y1))
+        path.addLine(to: CGPoint(x: x0, y: y1))
+        path.addLine(to: CGPoint(x: x0, y: y0 + radius))
+        path.closeSubpath()
+        return path
     }
 }
 
@@ -186,9 +208,28 @@ final class PaneEdgeView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let path = shape.path()
 
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setFillColor(NSColor.black.withAlphaComponent(0.18).cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.22).cgColor)
+        ctx.setLineWidth(3)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.09).cgColor)
+        ctx.setLineWidth(1)
+        ctx.strokePath()
+        ctx.restoreGState()
+
         if let hairline {
             ctx.saveGState()
-            ctx.clip(to: bounds)
             ctx.addPath(path)
             ctx.setStrokeColor(hairline.cgColor)
             ctx.setLineWidth(1)
@@ -198,9 +239,8 @@ final class PaneEdgeView: NSView {
 
         if showsGrabOutline {
             ctx.saveGState()
-            ctx.clip(to: bounds)
             ctx.addPath(path)
-            ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+            ctx.setStrokeColor(NSColor(srgbRed: 0.36, green: 0.58, blue: 1, alpha: 0.95).cgColor)
             ctx.setLineWidth(2)
             ctx.setLineDash(phase: 0, lengths: [6, 4])
             ctx.strokePath()
@@ -385,6 +425,7 @@ final class PaneController: NSObject, NSWindowDelegate {
     /// background views deliberately do no shaping of their own.
     private func styleBackground(_ theme: Theme) {
         guard let bg = backgroundView else { return }
+        shapeHost.layer?.shadowOpacity = 0
         switch theme.background.effective {
         case .glass:
             if #available(macOS 26.0, *), let glass = bg as? NSGlassEffectView {
@@ -690,7 +731,9 @@ final class PaneController: NSObject, NSWindowDelegate {
 
     func layoutAndRender() {
         guard let host = window.contentView else { return }
-        let theme = Theme.load()
+        var theme = Theme.load()
+        theme.heading = .white
+        theme.useShadow = false
 
         rebuildBackgroundIfNeeded(theme)
 
@@ -860,9 +903,9 @@ final class PaneController: NSObject, NSWindowDelegate {
             if hasPeek {
                 let peekText: String
                 if let up = store.upcoming {
-                    peekText = "Next  \u{2192}  " + up.displayTitle
+                    peekText = "●  PRIVATE NOTES  ·  NEXT  \u{2192}  " + up.displayTitle
                 } else {
-                    peekText = "Last page"
+                    peekText = "●  PRIVATE NOTES  ·  LAST PAGE"
                 }
                 peekLabel.attributedStringValue = Renderer.line(
                     peekText, font: peekFont,

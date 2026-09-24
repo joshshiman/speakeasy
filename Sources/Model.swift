@@ -433,23 +433,19 @@ enum Contrast {
 // MARK: - Theme
 
 struct Theme {
-    var background: PaneBackground = .tint
-    var opacity: CGFloat = 1.0
-    /// The fill. Deliberately a translucent near-black in the tone macOS uses
-    /// for dark panels, so the pane reads as part of the system rather than a
-    /// black box, and you can still see your product through it.
-    var tint = NSColor(srgbRed: 0.13, green: 0.13, blue: 0.14, alpha: 0.26)
-    var text = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1.0)
-    var heading = NSColor(srgbRed: 0.55, green: 0.80, blue: 1.0, alpha: 1.0)
-    /// Hairline edge, the way real Mac panels are drawn.
+    var background: PaneBackground = .glass
+    var opacity: CGFloat = 0.94
+    var tint = NSColor(srgbRed: 0.07, green: 0.08, blue: 0.10, alpha: 0.78)
+    var text = NSColor(srgbRed: 0.94, green: 0.96, blue: 0.98, alpha: 1.0)
+    var heading = NSColor(srgbRed: 0.63, green: 0.77, blue: 0.98, alpha: 1.0)
     var hairline = true
     var fontSize: CGFloat = 17
     var minFontSize: CGFloat = 11
     var autoFit = true
     var design: FontDesign = .system
     var weight: FontWeightOption = .medium
-    var corner: CGFloat = 18
-    var padding: CGFloat = 18
+    var corner: CGFloat = 22
+    var padding: CGFloat = 20
     /// Multipliers of the font size, so spacing scales with the text.
     var lineSpacing: CGFloat = 0.16
     var paraSpacing: CGFloat = 0.26
@@ -710,6 +706,9 @@ final class NotesStore {
         guard (try? "# \(name)\n\n".write(toFile: target, atomically: true,
                                          encoding: .utf8)) != nil else { return false }
         path = target
+        pages = NotesStore.parse((try? String(contentsOfFile: target, encoding: .utf8)) ?? "")
+        index = 0
+        onChange?()
         return true
     }
 
@@ -834,6 +833,8 @@ final class NotesStore {
         }
         index = 0
         path = target
+        pages = newPages
+        onChange?()
         return true
     }
 
@@ -978,6 +979,8 @@ enum Renderer {
 
         let bodyFont = theme.bodyFont(size: size)
         let boldFont = theme.boldFont(size: size)
+        let italicFont = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
+        let monoFont = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
 
         let para = NSMutableParagraphStyle()
         para.lineSpacing = size * theme.lineSpacing
@@ -1003,7 +1006,8 @@ enum Renderer {
                 style = bulletPara
             }
 
-            let piece = inlineBold(line, regular: bodyFont, bold: boldFont)
+            let piece = inlineMarkdown(line, regular: bodyFont, bold: boldFont,
+                                       italic: italicFont, mono: monoFont)
             var attrs = shared
             attrs[.paragraphStyle] = style
             piece.addAttributes(attrs, range: NSRange(location: 0, length: piece.length))
@@ -1036,25 +1040,35 @@ enum Renderer {
         return sh
     }
 
-    /// Very small **bold** parser. Unmatched delimiters stay literal.
-    private static func inlineBold(_ s: String, regular: NSFont,
-                                   bold: NSFont) -> NSMutableAttributedString {
+    private static func inlineMarkdown(_ s: String, regular: NSFont, bold: NSFont,
+                                        italic: NSFont, mono: NSFont) -> NSMutableAttributedString {
         let result = NSMutableAttributedString()
-        let parts = s.components(separatedBy: "**")
-        if parts.count < 3 {
+        let fullRange = NSRange(location: 0, length: (s as NSString).length)
+        let pattern = #"(\*\*|__)(.+?)\1|(\*|_)(.+?)\3|~~(.+?)~~|`.+?`"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
             result.append(NSAttributedString(string: s, attributes: [.font: regular]))
             return result
         }
-        let pairsClean = (parts.count % 2) == 1
-        for (i, part) in parts.enumerated() {
-            if !pairsClean {
-                let sep = i == 0 ? "" : "**"
-                result.append(NSAttributedString(string: sep + part,
-                                                attributes: [.font: regular]))
-                continue
+
+        let text = s as NSString
+        var cursor = 0
+        for match in regex.matches(in: s, range: fullRange) {
+            if match.range.location > cursor {
+                result.append(NSAttributedString(string: text.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), attributes: [.font: regular]))
             }
-            let font = (i % 2 == 1) ? bold : regular
-            result.append(NSAttributedString(string: part, attributes: [.font: font]))
+            if match.range(at: 1).location != NSNotFound {
+                result.append(NSAttributedString(string: text.substring(with: match.range(at: 2)), attributes: [.font: bold]))
+            } else if match.range(at: 3).location != NSNotFound {
+                result.append(NSAttributedString(string: text.substring(with: match.range(at: 4)), attributes: [.font: italic]))
+            } else if match.range(at: 5).location != NSNotFound {
+                result.append(NSAttributedString(string: text.substring(with: match.range(at: 5)), attributes: [.font: mono]))
+            } else {
+                result.append(NSAttributedString(string: text.substring(with: match.range), attributes: [.font: regular]))
+            }
+            cursor = match.range.location + match.range.length
+        }
+        if cursor < fullRange.length {
+            result.append(NSAttributedString(string: text.substring(from: cursor), attributes: [.font: regular]))
         }
         return result
     }

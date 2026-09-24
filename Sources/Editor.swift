@@ -16,24 +16,27 @@ enum UI {
     }
 
     static func label(_ text: String) -> NSTextField {
-        NSTextField(labelWithString: text)
+        let field = NSTextField(labelWithString: text)
+        field.font = JaraStyle.Font.body
+        field.textColor = JaraStyle.Color.ink
+        return field
     }
 
     static func sectionHeader(_ text: String) -> NSTextField {
-        let l = NSTextField(labelWithString: text)
-        l.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        l.textColor = .secondaryLabelColor
-        return l
+        let field = NSTextField(labelWithString: text)
+        field.font = JaraStyle.Font.micro
+        field.textColor = JaraStyle.Color.green
+        return field
     }
 
     static func caption(_ text: String, width: CGFloat) -> NSTextField {
-        let l = NSTextField(wrappingLabelWithString: text)
-        l.font = NSFont.systemFont(ofSize: 11)
-        l.textColor = .tertiaryLabelColor
-        l.isSelectable = false
-        l.translatesAutoresizingMaskIntoConstraints = false
-        l.widthAnchor.constraint(equalToConstant: width).isActive = true
-        return l
+        let field = NSTextField(wrappingLabelWithString: text)
+        field.font = NSFont.systemFont(ofSize: 11)
+        field.textColor = JaraStyle.Color.mutedInk
+        field.isSelectable = false
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.widthAnchor.constraint(equalToConstant: width).isActive = true
+        return field
     }
 
     static func form(_ rows: [[NSView]]) -> NSGridView {
@@ -269,6 +272,7 @@ final class MainWindowController: NSWindowController,
         w.title = "SpeakEasy"
         w.titleVisibility = .visible
         w.toolbarStyle = .unified
+        w.backgroundColor = JaraStyle.Color.canvas
         w.tabbingMode = .disallowed
         // This window shows your notes too, so keep it out of capture.
         w.sharingType = .none
@@ -341,6 +345,11 @@ final class MainWindowController: NSWindowController,
 
         splitVC.splitView.dividerStyle = .thin
         window.contentViewController = splitVC
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.backgroundColor = JaraStyle.Color.canvas.cgColor
+        JaraStyle.panel(sidebarVC.view, fill: JaraStyle.Color.sidebar)
+        JaraStyle.panel(editorVC.view)
+        JaraStyle.panel(inspectorVC.view)
         window.minSize = NSSize(width: 700, height: 420)
         placeWindowIfFirstRun()
 
@@ -358,6 +367,8 @@ final class MainWindowController: NSWindowController,
         deckPopUp.translatesAutoresizingMaskIntoConstraints = false
         deckPopUp.widthAnchor.constraint(equalToConstant: 210).isActive = true
         deckPopUp.toolTip = "Switch or manage notes files"
+        deckPopUp.font = JaraStyle.Font.bodyMedium
+        deckPopUp.controlSize = .small
         rebuildDeckMenu()
 
         navSegment.segmentCount = 2
@@ -369,14 +380,16 @@ final class MainWindowController: NSWindowController,
         navSegment.action = #selector(navSegmentChanged(_:))
 
         paneButton.image = UI.symbol("eye", "Show or hide the pane")
-        paneButton.bezelStyle = .texturedRounded
+        paneButton.bezelStyle = .rounded
         paneButton.setButtonType(.pushOnPushOff)
+        JaraStyle.button(paneButton, role: .secondary)
         paneButton.target = self
         paneButton.action = #selector(togglePane)
 
         inspectorButton.image = UI.symbol("sidebar.trailing", "Show or hide the inspector")
-        inspectorButton.bezelStyle = .texturedRounded
+        inspectorButton.bezelStyle = .rounded
         inspectorButton.setButtonType(.pushOnPushOff)
+        JaraStyle.button(inspectorButton, role: .secondary)
         inspectorButton.target = self
         inspectorButton.action = #selector(toggleInspector)
     }
@@ -575,7 +588,8 @@ final class MainWindowController: NSWindowController,
         col.resizingMask = .autoresizingMask
         tableView.addTableColumn(col)
         tableView.headerView = nil
-        tableView.style = .sourceList
+        tableView.style = .plain
+        tableView.selectionHighlightStyle = .regular
         tableView.rowSizeStyle = .default
         tableView.backgroundColor = .clear
         tableView.allowsEmptySelection = false
@@ -600,8 +614,9 @@ final class MainWindowController: NSWindowController,
             (removeButton, "minus", "Delete this page", #selector(removePage)),
         ] as [(NSButton, String, String, Selector)] {
             button.image = UI.symbol(symbolName, tip)
-            button.bezelStyle = .texturedRounded
+            button.bezelStyle = .rounded
             button.isBordered = false
+            JaraStyle.button(button, role: .ghost)
             button.toolTip = tip
             button.target = self
             button.action = action
@@ -616,17 +631,51 @@ final class MainWindowController: NSWindowController,
         bottomBar.edgeInsets = NSEdgeInsets(top: 2, left: 6, bottom: 4, right: 6)
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
 
-        let effect = NSVisualEffectView()
-        effect.material = .sidebar
-        effect.blendingMode = .behindWindow
-        effect.state = .followsWindowActiveState
+        let mark = NSImageView(image: NSImage(named: "MenuBarIcon")
+            ?? UI.symbol("hand.point.up", "SpeakEasy"))
+        mark.contentTintColor = JaraStyle.Color.green
+        mark.imageScaling = .scaleProportionallyDown
+        mark.translatesAutoresizingMaskIntoConstraints = false
+
+        let wordmark = NSTextField(labelWithString: "SpeakEasy")
+        wordmark.font = JaraStyle.Font.wordmark
+        wordmark.textColor = JaraStyle.Color.ink
+
+        let caption = NSTextField(labelWithString: "PRIVATE NOTES")
+        caption.font = JaraStyle.Font.micro
+        caption.textColor = JaraStyle.Color.mutedInk
+
+        let words = NSStackView(views: [wordmark, caption])
+        words.orientation = .vertical
+        words.alignment = .leading
+        words.spacing = 1
+
+        let header = NSStackView(views: [mark, words])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 9
+        header.edgeInsets = NSEdgeInsets(top: 4, left: 14, bottom: 4, right: 12)
+        header.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            mark.widthAnchor.constraint(equalToConstant: 24),
+            mark.heightAnchor.constraint(equalToConstant: 24),
+        ])
+
+        let effect = NSView()
+        JaraStyle.panel(effect, fill: JaraStyle.Color.sidebar)
+        effect.addSubview(header)
         effect.addSubview(scroll)
         effect.addSubview(bottomBar)
 
         NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: effect.topAnchor),
+            header.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+            header.topAnchor.constraint(equalTo: effect.topAnchor),
+            header.heightAnchor.constraint(equalToConstant: 58),
+
+            scroll.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 6),
+            scroll.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -6),
+            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
             scroll.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
 
             bottomBar.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
@@ -638,7 +687,8 @@ final class MainWindowController: NSWindowController,
 
     private func buildEditor() {
         titleField.placeholderString = "Page title"
-        titleField.font = NSFont.systemFont(ofSize: 20, weight: .semibold)
+        titleField.font = JaraStyle.Font.title
+        titleField.textColor = JaraStyle.Color.ink
         titleField.isBordered = false
         titleField.drawsBackground = false
         titleField.focusRingType = .none
@@ -651,7 +701,8 @@ final class MainWindowController: NSWindowController,
 
         bodyView.isRichText = false
         bodyView.allowsUndo = true
-        bodyView.font = NSFont.systemFont(ofSize: 14)
+        bodyView.font = JaraStyle.Font.editor
+        bodyView.textColor = JaraStyle.Color.ink
         bodyView.isAutomaticQuoteSubstitutionEnabled = false
         bodyView.isAutomaticDashSubstitutionEnabled = false
         bodyView.isAutomaticTextReplacementEnabled = false
@@ -673,6 +724,7 @@ final class MainWindowController: NSWindowController,
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let root = NSView()
+        JaraStyle.panel(root)
         root.addSubview(titleField)
         root.addSubview(divider)
         root.addSubview(bodyScroll)
@@ -708,6 +760,7 @@ final class MainWindowController: NSWindowController,
         NSColorPanel.shared.showsAlpha = true
 
         preview.translatesAutoresizingMaskIntoConstraints = false
+        JaraStyle.panel(preview, fill: JaraStyle.Color.surfaceMuted)
         preview.widthAnchor.constraint(equalToConstant: 268).isActive = true
         preview.heightAnchor.constraint(equalToConstant: 120).isActive = true
 
@@ -717,6 +770,7 @@ final class MainWindowController: NSWindowController,
             let b = NSButton(title: preset.name, target: self, action: #selector(applyPreset(_:)))
             b.bezelStyle = .rounded
             b.controlSize = .small
+            JaraStyle.button(b, role: .secondary)
             b.tag = i
             presetButtons.append(b)
         }
@@ -824,6 +878,7 @@ final class MainWindowController: NSWindowController,
 
         fixContrastButton.title = "Fix Contrast"
         fixContrastButton.bezelStyle = .rounded
+        JaraStyle.button(fixContrastButton, role: .secondary)
         fixContrastButton.controlSize = .small
         fixContrastButton.target = self
         fixContrastButton.action = #selector(fixContrast)
@@ -918,10 +973,11 @@ final class MainWindowController: NSWindowController,
     }
 
     private func smallButton(_ title: String, _ action: Selector) -> NSButton {
-        let b = NSButton(title: title, target: self, action: action)
-        b.bezelStyle = .rounded
-        b.controlSize = .small
-        return b
+        let button = NSButton(title: title, target: self, action: action)
+        button.bezelStyle = .rounded
+        JaraStyle.button(button, role: .secondary)
+        button.controlSize = .small
+        return button
     }
 
     private func sliderPair(_ slider: ClosureSlider, _ readout: NSTextField,
@@ -1330,12 +1386,14 @@ final class MainWindowController: NSWindowController,
             c.identifier = id
 
             let number = NSTextField(labelWithString: "")
-            number.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-            number.textColor = .tertiaryLabelColor
+            number.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+            number.textColor = JaraStyle.Color.mutedInk
             number.alignment = .right
             number.translatesAutoresizingMaskIntoConstraints = false
 
             let text = NSTextField(labelWithString: "")
+            text.font = JaraStyle.Font.bodyMedium
+            text.textColor = JaraStyle.Color.ink
             text.lineBreakMode = .byTruncatingTail
             text.translatesAutoresizingMaskIntoConstraints = false
             c.textField = text
@@ -1357,6 +1415,10 @@ final class MainWindowController: NSWindowController,
 
         let pages = store.pages
         guard pages.indices.contains(row) else { return cell }
+        cell.wantsLayer = true
+        cell.layer?.cornerRadius = 8
+        cell.layer?.backgroundColor = tableView.selectedRow == row
+            ? JaraStyle.Color.greenWash.cgColor : NSColor.clear.cgColor
         cell.textField?.stringValue = pages[row].displayTitle
         for sub in cell.subviews {
             if sub.identifier?.rawValue == "num", let f = sub as? NSTextField {

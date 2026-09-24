@@ -47,14 +47,13 @@ final class HotKeyField: NSView {
         if recording {
             label.stringValue = "Press keys\u{2026}"
             label.textColor = .secondaryLabelColor
-            layer?.borderColor = NSColor.controlAccentColor.cgColor
-            layer?.backgroundColor = NSColor.controlAccentColor
-                .withAlphaComponent(0.10).cgColor
+            layer?.borderColor = JaraStyle.Color.green.cgColor
+            layer?.backgroundColor = JaraStyle.Color.greenWash.cgColor
         } else {
             label.stringValue = hotKey?.displayString ?? "Click to set"
             label.textColor = hotKey == nil ? .secondaryLabelColor : .labelColor
-            layer?.borderColor = NSColor.separatorColor.cgColor
-            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            layer?.borderColor = JaraStyle.Color.borderStrong.cgColor
+            layer?.backgroundColor = JaraStyle.Color.surface.cgColor
         }
         needsLayout = true
     }
@@ -122,6 +121,7 @@ final class SettingsController: NSWindowController {
                          backing: .buffered,
                          defer: false)
         w.title = "SpeakEasy Settings"
+        w.backgroundColor = JaraStyle.Color.canvas
         w.sharingType = .none
         super.init(window: w)
         buildUI()
@@ -155,7 +155,7 @@ final class SettingsController: NSWindowController {
         // main window's toolbar, so this is only about where they live.
         pathLabel.stringValue = store.deckFolder
         pathLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        pathLabel.textColor = .secondaryLabelColor
+        pathLabel.textColor = JaraStyle.Color.mutedInk
         pathLabel.lineBreakMode = .byTruncatingHead
         pathLabel.translatesAutoresizingMaskIntoConstraints = false
         pathLabel.widthAnchor.constraint(equalToConstant: 440).isActive = true
@@ -168,6 +168,7 @@ final class SettingsController: NSWindowController {
 
         quickStartCheck.setButtonType(.switch)
         quickStartCheck.title = "Show the quick start on launch"
+        quickStartCheck.font = JaraStyle.Font.body
         quickStartCheck.target = self
         quickStartCheck.action = #selector(toggleQuickStart)
         quickStartCheck.state = UserDefaults.standard.bool(forKey: PrefKey.showQuickStart)
@@ -195,6 +196,7 @@ final class SettingsController: NSWindowController {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let root = NSView()
+        JaraStyle.panel(root)
         root.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -207,10 +209,11 @@ final class SettingsController: NSWindowController {
     }
 
     private func button(_ title: String, _ action: Selector) -> NSButton {
-        let b = NSButton(title: title, target: self, action: action)
-        b.bezelStyle = .rounded
-        b.controlSize = .small
-        return b
+        let button = NSButton(title: title, target: self, action: action)
+        button.bezelStyle = .rounded
+        JaraStyle.button(button, role: .secondary)
+        button.controlSize = .small
+        return button
     }
 
     private func separator() -> NSView {
