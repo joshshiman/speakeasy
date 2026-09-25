@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 private struct BridgePage: Codable {
     let title: String
@@ -17,6 +18,8 @@ private struct BridgeState: Codable {
     let canScroll: Bool
     let autoScrolling: Bool
     let availableDecks: [String]
+    let panePalette: String
+    let lastError: String?
 }
 
 private final class BridgeDelegate: NSObject, NSApplicationDelegate {
@@ -24,6 +27,7 @@ private final class BridgeDelegate: NSObject, NSApplicationDelegate {
     private var pane: PaneController!
     private var statusItem: NSStatusItem!
     private let encoder = JSONEncoder()
+    private var lastError: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         registerDefaults()
@@ -79,6 +83,27 @@ private final class BridgeDelegate: NSObject, NSApplicationDelegate {
         pane.scrollBy(direction)
     }
 
+    private func choosePowerPoint() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if let type = UTType(filenameExtension: "pptx") {
+            panel.allowedContentTypes = [type]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let slides = try PowerPointImport.read(url)
+            let pages = PowerPointImport.pages(from: slides)
+            let name = url.deletingPathExtension().lastPathComponent
+            guard store.importDeck(named: name, pages: pages) else {
+                throw PowerPointImport.Failure.noSlides
+            }
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     private func buildStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
@@ -124,6 +149,7 @@ private final class BridgeDelegate: NSObject, NSApplicationDelegate {
         guard let data = line.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let command = object["command"] as? String else { return }
+        lastError = nil
         switch command {
         case "state": break
         case "select": if let index = object["index"] as? Int { store.select(index) }
@@ -146,13 +172,30 @@ private final class BridgeDelegate: NSObject, NSApplicationDelegate {
         case "scroll": if let direction = object["direction"] as? Int { scroll(direction) }
         case "toggleAutoScroll": pane.toggleAutoScroll()
         case "setPosition": if let raw = object["raw"] as? Int, let position = PanePosition(rawValue: raw) { pane.setPosition(position) }
+        case "setPalette":
+            if let raw = object["raw"] as? Int, let palette = ThemePalette(rawValue: raw) {
+                palette.apply()
+                pane.layoutAndRender()
+            }
         case "newDeck": if let name = object["name"] as? String { store.createDeck(named: name) }
+        case "choosePptx": choosePowerPoint()
         case "importPptx":
-            if let path = object["path"] as? String,
-               let slides = try? PowerPointImport.read(URL(fileURLWithPath: path)) {
-                let pages = slides.map { NotesStore.Page(title: $0.title.isEmpty ? "Slide \($0.number)" : $0.title, body: $0.notes) }
+            guard let path = object["path"] as? String else {
+                lastError = "No PowerPoint file was selected."
+                break
+            }
+            do {
+                let slides = try PowerPointImport.read(URL(fileURLWithPath: path))
+                let pages = slides.map {
+                    NotesStore.Page(title: $0.title.isEmpty ? "Slide \($0.number)" : $0.title,
+                                    body: $0.notes)
+                }
                 let name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
-                store.importDeck(named: name, pages: pages)
+                if !store.importDeck(named: name, pages: pages) {
+                    lastError = "The PowerPoint file did not contain any importable slides."
+                }
+            } catch {
+                lastError = error.localizedDescription
             }
         case "renameDeck": if let name = object["name"] as? String { store.renameCurrentDeck(to: name) }
         case "duplicateDeck": store.duplicateCurrentDeck()
@@ -173,7 +216,11 @@ private final class BridgeDelegate: NSObject, NSApplicationDelegate {
             panePosition: pane.position.title,
             canScroll: pane.canScroll,
             autoScrolling: pane.isAutoScrolling,
-            availableDecks: store.availableDecks().map { ($0 as NSString).lastPathComponent }
+            availableDecks: store.availableDecks().map {
+                (($0 as NSString).lastPathComponent as NSString).deletingPathExtension
+            },
+            panePalette: Theme.load().palette.id,
+            lastError: lastError
         )
         guard let data = try? encoder.encode(state), let text = String(data: data, encoding: .utf8) else { return }
         print(text)

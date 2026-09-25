@@ -313,7 +313,7 @@ final class PaneController: NSObject, NSWindowDelegate {
             label.isEditable = false
             label.isSelectable = false
         }
-        headingLabel.lineBreakMode = .byTruncatingTail
+        headingLabel.lineBreakMode = .byClipping
         peekLabel.lineBreakMode = .byTruncatingTail
 
         bodyClip.wantsLayer = true
@@ -729,10 +729,24 @@ final class PaneController: NSObject, NSWindowDelegate {
 
     // MARK: Rendering
 
+    private func fittedHeadingSize(_ text: String, base: CGFloat, maxWidth: CGFloat,
+                                   theme: Theme) -> CGFloat {
+        guard !text.isEmpty, maxWidth > 1 else { return base }
+        let floor = min(8, base)
+        var candidate = base
+        while candidate > floor {
+            let width = (text as NSString).size(withAttributes: [.font: theme.headingFont(size: candidate)]).width
+            if width <= maxWidth { break }
+            candidate -= 0.5
+        }
+        return max(floor, candidate)
+    }
+
     func layoutAndRender() {
         guard let host = window.contentView else { return }
         var theme = Theme.load()
         theme.heading = .white
+        theme.text = .white
         theme.useShadow = false
 
         rebuildBackgroundIfNeeded(theme)
@@ -794,6 +808,15 @@ final class PaneController: NSObject, NSWindowDelegate {
             let peekH = hasPeek ? ceil(peekFont.ascender - peekFont.descender) + 4 : 0
             let peekGap: CGFloat = hasPeek ? 6 : 0
 
+            dots.total = store.pages.count
+            dots.current = store.index
+            dots.color = theme.text
+            let dotsW = dots.intrinsicWidth
+            let dotsH: CGFloat = 12
+            let headingMaxWidth = flanks
+                ? max(10, (notch?.minX ?? pad) - pad - 10)
+                : max(10, innerW - dotsW - 12)
+
             // Auto-fit: step the size down until the body fits what is left
             // after the heading and the peek row, recomputing each time since
             // the heading scales with the body.
@@ -804,7 +827,9 @@ final class PaneController: NSObject, NSWindowDelegate {
             var fits = false
 
             while true {
-                let headFont = theme.headingFont(size: size + 2)
+                let headingSize = fittedHeadingSize(title, base: size + 2,
+                                                     maxWidth: headingMaxWidth, theme: theme)
+                let headFont = theme.headingFont(size: headingSize)
                 // In flank mode the heading lives beside the notch, so it costs
                 // no vertical space at all.
                 headerH = (flanks || title.isEmpty)
@@ -824,12 +849,6 @@ final class PaneController: NSObject, NSWindowDelegate {
                 size -= 0.5
             }
 
-            dots.total = store.pages.count
-            dots.current = store.index
-            dots.color = theme.text
-            let dotsW = dots.intrinsicWidth
-            let dotsH: CGFloat = 12
-
             headingLabel.isHidden = title.isEmpty
             let bodyTop: CGFloat
 
@@ -837,8 +856,10 @@ final class PaneController: NSObject, NSWindowDelegate {
                 // Heading in the left flank, dots in the right flank, both
                 // vertically centred on the notch row.
                 let rowY = bounds.height - notchInset
-                let flankFont = theme.headingFont(
-                    size: min(size + 1, max(11, notchInset - 14)))
+                let flankSize = fittedHeadingSize(
+                    title, base: min(size + 1, max(11, notchInset - 14)),
+                    maxWidth: max(10, notch.minX - pad - 10), theme: theme)
+                let flankFont = theme.headingFont(size: flankSize)
                 let flankH = ceil(flankFont.ascender - flankFont.descender)
 
                 headingLabel.attributedStringValue = Renderer.line(
@@ -863,7 +884,8 @@ final class PaneController: NSObject, NSWindowDelegate {
 
                 headingLabel.attributedStringValue = Renderer.line(
                     title,
-                    font: theme.headingFont(size: size + 2),
+                    font: theme.headingFont(size: fittedHeadingSize(
+                        title, base: size + 2, maxWidth: headingMaxWidth, theme: theme)),
                     color: theme.heading,
                     shadow: theme.useShadow)
                 headingLabel.frame = NSRect(x: pad, y: headerY,
@@ -903,17 +925,17 @@ final class PaneController: NSObject, NSWindowDelegate {
             if hasPeek {
                 let peekText: String
                 if let up = store.upcoming {
-                    peekText = "●  PRIVATE NOTES  ·  NEXT  \u{2192}  " + up.displayTitle
+                    peekText = "Next  \u{2192}  " + up.displayTitle
                 } else {
-                    peekText = "●  PRIVATE NOTES  ·  LAST PAGE"
+                    peekText = "Last page"
                 }
                 peekLabel.attributedStringValue = Renderer.line(
                     peekText, font: peekFont,
-                    color: theme.text.withAlphaComponent(0.45),
+                    color: .white,
                     shadow: theme.useShadow)
 
                 hintFont = peekFont
-                hintColor = theme.text.withAlphaComponent(0.55)
+                hintColor = .white
                 hintShadow = theme.useShadow
 
                 let hintText = scrollGlyph()

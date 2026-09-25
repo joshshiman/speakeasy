@@ -44,6 +44,7 @@ enum PrefKey {
     static let paraSpacing = "paraSpacing"
     static let useShadow = "useShadow"
     static let hairline = "hairline"
+    static let palette = "panePalette"
     static let scrollLines = "scrollLines"
     static let autoScrollSpeed = "autoScrollSpeed"
 
@@ -432,6 +433,41 @@ enum Contrast {
 
 // MARK: - Theme
 
+enum ThemePalette: Int, CaseIterable {
+    case graphite
+    case ocean
+    case plum
+    case forest
+
+    var id: String {
+        switch self {
+        case .graphite: return "graphite"
+        case .ocean: return "ocean"
+        case .plum: return "plum"
+        case .forest: return "forest"
+        }
+    }
+
+    var tint: NSColor {
+        switch self {
+        case .graphite: return NSColor(srgbRed: 0.07, green: 0.08, blue: 0.10, alpha: 0.78)
+        case .ocean: return NSColor(srgbRed: 0.04, green: 0.18, blue: 0.24, alpha: 0.80)
+        case .plum: return NSColor(srgbRed: 0.18, green: 0.08, blue: 0.16, alpha: 0.80)
+        case .forest: return NSColor(srgbRed: 0.05, green: 0.16, blue: 0.11, alpha: 0.80)
+        }
+    }
+
+    func apply() {
+        let theme = Theme()
+        UserDefaults.standard.set(rawValue, forKey: PrefKey.palette)
+        UserDefaults.standard.set(0, forKey: PrefKey.background)
+        UserDefaults.standard.set(Double(theme.opacity), forKey: PrefKey.opacity)
+        UserDefaults.standard.setColor(tint, forKey: PrefKey.tintColor)
+        UserDefaults.standard.setColor(NSColor.white, forKey: PrefKey.textColor)
+        UserDefaults.standard.setColor(NSColor.white, forKey: PrefKey.headingColor)
+    }
+}
+
 struct Theme {
     var background: PaneBackground = .glass
     var opacity: CGFloat = 0.94
@@ -450,6 +486,7 @@ struct Theme {
     var lineSpacing: CGFloat = 0.16
     var paraSpacing: CGFloat = 0.26
     var useShadow = true
+    var palette: ThemePalette = .graphite
 
     func bodyFont(size: CGFloat) -> NSFont {
         design.font(size: size, weight: weight.value)
@@ -482,6 +519,7 @@ struct Theme {
         t.paraSpacing = CGFloat(d.double(forKey: PrefKey.paraSpacing))
         t.useShadow = d.bool(forKey: PrefKey.useShadow)
         t.hairline = d.bool(forKey: PrefKey.hairline)
+        t.palette = ThemePalette(rawValue: d.integer(forKey: PrefKey.palette)) ?? .graphite
         return t
     }
 
@@ -503,6 +541,7 @@ struct Theme {
         d.set(Double(paraSpacing), forKey: PrefKey.paraSpacing)
         d.set(useShadow, forKey: PrefKey.useShadow)
         d.set(hairline, forKey: PrefKey.hairline)
+        d.set(palette.rawValue, forKey: PrefKey.palette)
     }
 
     static var factoryDefaults: [String: Any] {
@@ -521,6 +560,7 @@ struct Theme {
             PrefKey.paraSpacing: Double(t.paraSpacing),
             PrefKey.useShadow: t.useShadow,
             PrefKey.hairline: t.hairline,
+            PrefKey.palette: t.palette.rawValue,
         ]
         for (key, color) in [(PrefKey.tintColor, t.tint),
                              (PrefKey.textColor, t.text),
@@ -680,6 +720,9 @@ final class NotesStore {
     func switchToDeck(_ newPath: String) {
         guard newPath != path else { return }
         path = newPath
+        lastStamp = nil
+        lastSize = -1
+        reloadFromDisk()
     }
 
     /// Unique path for `name` in the deck folder.
