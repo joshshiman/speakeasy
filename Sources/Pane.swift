@@ -38,6 +38,83 @@ final class PaneWindow: NSWindow {
     override var canBecomeMain: Bool { false }
 }
 
+// MARK: - Body text
+
+/// The page body, measured and drawn by the same TextKit objects.
+///
+/// This used to be a wrapping NSTextField measured with
+/// NSAttributedString.boundingRect. The two disagree: the text field's cell
+/// insets its text and wraps a few points narrower than the measurement, so a
+/// long page wrapped onto more lines than we had budgeted for. The field then
+/// clipped the last lines itself, and because the measurement said everything
+/// fit, maxScroll was zero and there was nothing to scroll to. Measuring and
+/// drawing with one NSLayoutManager makes that mismatch impossible.
+///
+/// The view is only ever as tall as the visible area and draws the text offset
+/// by `scrollOffset`, so a very long page never becomes a very tall layer.
+final class PaneBodyView: NSView {
+    private let storage = NSTextStorage()
+    private let layoutManager = NSLayoutManager()
+    private let container = NSTextContainer(
+        size: NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude))
+
+    var scrollOffset: CGFloat = 0 {
+        didSet { if scrollOffset != oldValue { needsDisplay = true } }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
+        layoutManager.addTextContainer(container)
+        layoutManager.usesFontLeading = true
+        storage.addLayoutManager(layoutManager)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    // TextKit lays out top-down, so draw in a flipped space.
+    override var isFlipped: Bool { true }
+
+    // Purely visual. Clicks and drags fall through to the pane behind it.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Lays out `text` at `width` and returns the height it really occupies.
+    /// Leaves the text in place, so the last call is what gets drawn.
+    @discardableResult
+    func setText(_ text: NSAttributedString, width: CGFloat) -> CGFloat {
+        container.size = NSSize(width: max(1, width), height: .greatestFiniteMagnitude)
+        storage.setAttributedString(text)
+        layoutManager.ensureLayout(for: container)
+        needsDisplay = true
+        return ceil(layoutManager.usedRect(for: container).height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let origin = NSPoint(x: 0, y: -scrollOffset)
+        let visible = NSRect(x: 0, y: scrollOffset,
+                             width: bounds.width, height: bounds.height)
+        let glyphs = layoutManager.glyphRange(forBoundingRect: visible, in: container)
+        guard glyphs.length > 0 else { return }
+        layoutManager.drawBackground(forGlyphRange: glyphs, at: origin)
+        layoutManager.drawGlyphs(forGlyphRange: glyphs, at: origin)
+    }
+}
+
+/// Root view of the pane. Forwards trackpad and wheel scrolling while the pane
+/// is grabbable, and accepts the first click so dragging works even before
+/// the helper app has finished activating.
+final class PaneHostView: NSView {
+    var onScrollWheel: ((NSEvent) -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func scrollWheel(with event: NSEvent) {
+        if let onScrollWheel { onScrollWheel(event) } else { super.scrollWheel(with: event) }
+    }
+}
+
 // MARK: - Page indicator
 
 /// Dots for a handful of pages, a count once there are too many for dots.
@@ -118,6 +195,8 @@ final class PaneGrip: NSView {
         addCursorRect(bounds, cursor: .crosshair)
     }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func mouseDown(with event: NSEvent) {
         lastMouse = NSEvent.mouseLocation
     }
@@ -163,30 +242,26 @@ struct PaneShape {
         let x1 = rect.maxX
         let y1 = rect.maxY
         let radius = min(radius, min(size.width, size.height) / 2)
-        let inner = min(10, notch.height / 2, notch.width / 2)
-        let path = CGMutablePath()
+         let inner = min(12, notch.height / 2, notch.width / 2)
+         let path = CGMutablePath()
 
-        path.move(to: CGPoint(x: x0, y: y0 + radius))
-        path.addQuadCurve(to: CGPoint(x: x0 + radius, y: y0),
-                          control: CGPoint(x: x0, y: y0))
-        path.addLine(to: CGPoint(x: x1 - radius, y: y0))
-        path.addQuadCurve(to: CGPoint(x: x1, y: y0 + radius),
-                          control: CGPoint(x: x1, y: y0))
-        path.addLine(to: CGPoint(x: x1, y: y1))
-        path.addLine(to: CGPoint(x: notch.maxX + inner, y: y1))
-        path.addQuadCurve(to: CGPoint(x: notch.maxX, y: y1 - inner),
-                          control: CGPoint(x: notch.maxX, y: y1))
-        path.addLine(to: CGPoint(x: notch.maxX, y: notch.minY + inner))
-        path.addQuadCurve(to: CGPoint(x: notch.maxX - inner, y: notch.minY),
-                          control: CGPoint(x: notch.maxX, y: notch.minY))
-        path.addLine(to: CGPoint(x: notch.minX + inner, y: notch.minY))
-        path.addQuadCurve(to: CGPoint(x: notch.minX, y: notch.minY + inner),
-                          control: CGPoint(x: notch.minX, y: notch.minY))
-        path.addLine(to: CGPoint(x: notch.minX, y: y1 - inner))
-        path.addQuadCurve(to: CGPoint(x: notch.minX - inner, y: y1),
-                          control: CGPoint(x: notch.minX, y: y1))
-        path.addLine(to: CGPoint(x: x0, y: y1))
-        path.addLine(to: CGPoint(x: x0, y: y0 + radius))
+         path.move(to: CGPoint(x: x0, y: y0 + radius))
+         path.addQuadCurve(to: CGPoint(x: x0 + radius, y: y0),
+                           control: CGPoint(x: x0, y: y0))
+         path.addLine(to: CGPoint(x: x1 - radius, y: y0))
+         path.addQuadCurve(to: CGPoint(x: x1, y: y0 + radius),
+                           control: CGPoint(x: x1, y: y0))
+         path.addLine(to: CGPoint(x: x1, y: y1))
+         path.addLine(to: CGPoint(x: notch.maxX, y: y1))
+         path.addLine(to: CGPoint(x: notch.maxX, y: notch.minY + inner))
+         path.addQuadCurve(to: CGPoint(x: notch.maxX - inner, y: notch.minY),
+                           control: CGPoint(x: notch.maxX, y: notch.minY))
+         path.addLine(to: CGPoint(x: notch.minX + inner, y: notch.minY))
+         path.addQuadCurve(to: CGPoint(x: notch.minX, y: notch.minY + inner),
+                           control: CGPoint(x: notch.minX, y: notch.minY))
+         path.addLine(to: CGPoint(x: notch.minX, y: y1))
+         path.addLine(to: CGPoint(x: x0, y: y1))
+         path.addLine(to: CGPoint(x: x0, y: y0 + radius))
         path.closeSubpath()
         return path
     }
@@ -202,49 +277,58 @@ final class PaneEdgeView: NSView {
         didSet { needsDisplay = true }
     }
     var hairline: NSColor? { didSet { needsDisplay = true } }
+    var notch: NSRect? { didSet { needsDisplay = true } }
     var showsGrabOutline = false { didSet { needsDisplay = true } }
+
+    private func outerEdgePath() -> CGPath {
+        let rect = bounds
+        let radius = min(shape.radius, min(rect.width, rect.height) / 2)
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
+        path.addQuadCurve(to: CGPoint(x: rect.minX + radius, y: rect.minY),
+                          control: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - radius, y: rect.minY))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + radius),
+                          control: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        return path
+    }
+
+    private func stroke(_ path: CGPath, in ctx: CGContext, color: CGColor,
+                        width: CGFloat, dash: [CGFloat]? = nil) {
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setStrokeColor(color)
+        ctx.setLineWidth(width)
+        if let dash { ctx.setLineDash(phase: 0, lengths: dash) }
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let path = shape.path()
+        let fillPath = shape.path()
+        let edgePath = outerEdgePath()
 
         ctx.saveGState()
-        ctx.addPath(path)
+        ctx.addPath(fillPath)
         ctx.setFillColor(NSColor.black.withAlphaComponent(0.18).cgColor)
         ctx.fillPath()
         ctx.restoreGState()
 
-        ctx.saveGState()
-        ctx.addPath(path)
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.22).cgColor)
-        ctx.setLineWidth(3)
-        ctx.strokePath()
-        ctx.restoreGState()
-
-        ctx.saveGState()
-        ctx.addPath(path)
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.09).cgColor)
-        ctx.setLineWidth(1)
-        ctx.strokePath()
-        ctx.restoreGState()
+        stroke(edgePath, in: ctx, color: NSColor.white.withAlphaComponent(0.08).cgColor, width: 6)
+        stroke(edgePath, in: ctx, color: NSColor.white.withAlphaComponent(0.24).cgColor, width: 3)
+        stroke(edgePath, in: ctx, color: NSColor.white.withAlphaComponent(0.10).cgColor, width: 1)
 
         if let hairline {
-            ctx.saveGState()
-            ctx.addPath(path)
-            ctx.setStrokeColor(hairline.cgColor)
-            ctx.setLineWidth(1)
-            ctx.strokePath()
-            ctx.restoreGState()
+            stroke(edgePath, in: ctx, color: hairline.cgColor, width: 1)
         }
 
         if showsGrabOutline {
-            ctx.saveGState()
-            ctx.addPath(path)
-            ctx.setStrokeColor(NSColor(srgbRed: 0.36, green: 0.58, blue: 1, alpha: 0.95).cgColor)
-            ctx.setLineWidth(2)
-            ctx.setLineDash(phase: 0, lengths: [6, 4])
-            ctx.strokePath()
-            ctx.restoreGState()
+            stroke(edgePath, in: ctx,
+                   color: NSColor(srgbRed: 0.36, green: 0.58, blue: 1, alpha: 0.95).cgColor,
+                   width: 2, dash: [6, 4])
         }
     }
 }
@@ -262,8 +346,7 @@ final class PaneController: NSObject, NSWindowDelegate {
 
     private let headingLabel = NSTextField(labelWithString: "")
     private let dots = PageDotsView()
-    private let bodyClip = NSView()
-    private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    private let bodyView = PaneBodyView()
     private let peekLabel = NSTextField(labelWithString: "")
     private let scrollHint = NSTextField(labelWithString: "")
 
@@ -280,9 +363,17 @@ final class PaneController: NSObject, NSWindowDelegate {
     /// True while SpeakEasy is frontmost, which is when the pane is grabbable.
     private(set) var isGrabbable = false
 
+    /// Set by an explicit "adjust the pane" request. The desktop app's pane
+    /// lives in a background helper that is never frontmost on its own, so it
+    /// needs a way to say "let me drag this now".
+    private(set) var isAdjusting = false
+
     var onFrameChange: (() -> Void)?
     var onVisibilityChange: (() -> Void)?
     var onAutoScrollChange: (() -> Void)?
+    var onGrabbableChange: (() -> Void)?
+    /// Fired when the scroll position or scrollability changes.
+    var onScrollChange: (() -> Void)?
 
     // Scrolling within the current page
     private var scrollOffset: CGFloat = 0
@@ -307,7 +398,7 @@ final class PaneController: NSObject, NSWindowDelegate {
         self.store = store
         super.init()
 
-        for label in [headingLabel, bodyLabel, peekLabel, scrollHint] {
+        for label in [headingLabel, peekLabel, scrollHint] {
             label.isBezeled = false
             label.drawsBackground = false
             label.isEditable = false
@@ -316,16 +407,12 @@ final class PaneController: NSObject, NSWindowDelegate {
         headingLabel.lineBreakMode = .byClipping
         peekLabel.lineBreakMode = .byTruncatingTail
 
-        bodyClip.wantsLayer = true
-        bodyClip.layer?.masksToBounds = true
-        bodyClip.addSubview(bodyLabel)
-
         // Glass positions its contentView itself; this keeps the other two
         // background modes in step without relying on the render pass alone.
         content.autoresizingMask = [.width, .height]
         content.addSubview(headingLabel)
         content.addSubview(dots)
-        content.addSubview(bodyClip)
+        content.addSubview(bodyView)
         content.addSubview(peekLabel)
         content.addSubview(scrollHint)
 
@@ -333,7 +420,8 @@ final class PaneController: NSObject, NSWindowDelegate {
         shapeMask.fillRule = .evenOdd
         shapeHost.layer?.mask = shapeMask
 
-        let host = NSView(frame: window.contentRect(forFrameRect: window.frame))
+        let host = PaneHostView(frame: window.contentRect(forFrameRect: window.frame))
+        host.onScrollWheel = { [weak self] event in self?.handleScrollWheel(event) }
         window.contentView = host
 
         grip.isHidden = true
@@ -570,7 +658,7 @@ final class PaneController: NSObject, NSWindowDelegate {
         let x = notch.minX - frame.minX
         guard x > 4, x + notch.width < frame.width - 4 else { return nil }
         return NSRect(x: x, y: frame.height - notch.height,
-                      width: notch.width, height: notch.height)
+                      width: max(1, notch.width - 4), height: notch.height)
     }
 
     func clamped(_ rect: NSRect) -> NSRect {
@@ -646,16 +734,35 @@ final class PaneController: NSObject, NSWindowDelegate {
     }
 
     @objc private func appResignedActive() {
+        isAdjusting = false
+        setGrabbable(false)
+    }
+
+    /// Make the pane draggable and resizable until `endAdjusting`, or until
+    /// the user clicks into another app.
+    func beginAdjusting() {
+        isAdjusting = true
+        if !isVisible { show() }
+        setGrabbable(true)
+        window.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func endAdjusting() {
+        guard isAdjusting || isGrabbable else { return }
+        isAdjusting = false
         setGrabbable(false)
     }
 
     private func setGrabbable(_ on: Bool) {
+        let changed = on != isGrabbable
         isGrabbable = on
         window.ignoresMouseEvents = !on
         window.isMovableByWindowBackground = on
         edge.showsGrabOutline = on
         grip.isHidden = !on
         layoutAndRender()
+        if changed { onGrabbableChange?() }
     }
 
     // MARK: Scrolling
@@ -665,18 +772,39 @@ final class PaneController: NSObject, NSWindowDelegate {
         stopAutoScroll()
         guard canScroll else { return }
         let lines = max(1, CGFloat(UserDefaults.standard.double(forKey: PrefKey.scrollLines)))
-        let next = min(max(scrollOffset + lineHeight * lines * CGFloat(direction), 0), maxScroll)
+        scroll(toOffset: scrollOffset + lineHeight * lines * CGFloat(direction))
+    }
+
+    /// Jump to the top or the bottom of the current page.
+    func scrollToEdge(bottom: Bool) {
+        stopAutoScroll()
+        scroll(toOffset: bottom ? maxScroll : 0)
+    }
+
+    private func scroll(toOffset offset: CGFloat) {
+        let next = min(max(offset, 0), maxScroll)
         guard abs(next - scrollOffset) > 0.01 else { return }
         scrollOffset = next
         applyScrollOffset()
+        onScrollChange?()
     }
 
-    /// Cheap path: reposition the text and restate the indicator, no remeasuring.
+    /// Trackpad or mouse wheel over the pane. Only reachable while the pane is
+    /// grabbable, since otherwise it ignores mouse events entirely.
+    private func handleScrollWheel(_ event: NSEvent) {
+        guard canScroll else { return }
+        stopAutoScroll()
+        let delta = event.hasPreciseScrollingDeltas
+            ? event.scrollingDeltaY
+            : event.scrollingDeltaY * lineHeight
+        // Natural scrolling: content follows the fingers, as everywhere else.
+        scroll(toOffset: scrollOffset - delta)
+    }
+
+    /// Cheap path: shift the text and restate the indicator, no remeasuring.
     private func applyScrollOffset() {
         withoutAnimation {
-            var f = bodyLabel.frame
-            f.origin.y = bodyAvailable - bodyContentH + scrollOffset
-            bodyLabel.frame = f
+            bodyView.scrollOffset = scrollOffset
             scrollHint.attributedStringValue = Renderer.line(
                 scrollGlyph(), font: hintFont,
                 color: hintColor, shadow: hintShadow, alignment: .right)
@@ -767,16 +895,18 @@ final class PaneController: NSObject, NSWindowDelegate {
             shapeMask.frame = bounds
             shapeMask.path = shape.path()
 
-            edge.frame = bounds
-            edge.shape = shape
-            edge.hairline = hairlineColor(theme)
+             edge.frame = bounds
+             edge.shape = shape
+             edge.notch = notch
+             edge.hairline = hairlineColor(theme)
 
             let page = store.current
             let title = page?.title ?? ""
             let text = page?.body ?? ""
 
             // Moving to another page starts you at the top of it.
-            let key = "p\(store.index)"
+            // Keyed on the file too, so switching decks also resets the scroll.
+            let key = "\(store.path)#\(store.index)"
             if key != renderedPageKey {
                 renderedPageKey = key
                 scrollOffset = 0
@@ -802,11 +932,7 @@ final class PaneController: NSObject, NSWindowDelegate {
                 && (notch!.minX - pad) > 90
                 && (bounds.width - pad - notch!.maxX) > 60
 
-            // Peek row along the bottom edge.
-            let peekFont = theme.bodyFont(size: max(9, theme.fontSize * 0.62))
-            let hasPeek = store.upcoming != nil || store.pages.count > 1
-            let peekH = hasPeek ? ceil(peekFont.ascender - peekFont.descender) + 4 : 0
-            let peekGap: CGFloat = hasPeek ? 6 : 0
+            let scrollFont = theme.bodyFont(size: max(9, theme.fontSize * 0.62))
 
             dots.total = store.pages.count
             dots.current = store.index
@@ -817,14 +943,24 @@ final class PaneController: NSObject, NSWindowDelegate {
                 ? max(10, (notch?.minX ?? pad) - pad - 10)
                 : max(10, innerW - dotsW - 12)
 
-            // Auto-fit: step the size down until the body fits what is left
-            // after the heading and the peek row, recomputing each time since
-            // the heading scales with the body.
+            // Where the body can go, given a heading of height `headerH`. This
+            // is the exact geometry used below, so the auto-fit loop and the
+            // final layout can never disagree about how much room there is.
+            let bodyBottom = min(pad, 8)
+            func bodyTopFor(headerH: CGFloat) -> CGFloat {
+                if flanks { return bounds.height - notchInset - 4 }
+                let topY = bounds.height - pad - notchInset
+                return title.isEmpty ? topY : topY - max(headerH, dotsH) - 4
+            }
+
+            // Auto-fit: step the size down until the body fits, recomputing
+            // each time since the heading scales with the body. Measurement
+            // goes through bodyView, the same object that draws.
             let floorSize = min(theme.minFontSize, theme.fontSize)
             var size = theme.fontSize
             var headerH: CGFloat = 0
-            var attr = NSAttributedString()
-            var fits = false
+            var contentH: CGFloat = 0
+            var available: CGFloat = 10
 
             while true {
                 let headingSize = fittedHeadingSize(title, base: size + 2,
@@ -834,16 +970,11 @@ final class PaneController: NSObject, NSWindowDelegate {
                 // no vertical space at all.
                 headerH = (flanks || title.isEmpty)
                     ? 0 : ceil(headFont.ascender - headFont.descender) + 5
-                let gap: CGFloat = headerH > 0 ? 4 : 0
-                let topPad: CGFloat = flanks ? 4 : pad
-                let avail = bounds.height - notchInset - topPad - pad
-                    - headerH - gap - peekH - peekGap
+                available = max(10, bodyTopFor(headerH: headerH) - bodyBottom)
 
-                attr = Renderer.body(text, size: size, theme: theme)
-                let measured = attr.boundingRect(
-                    with: NSSize(width: innerW, height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading])
-                fits = ceil(measured.height) <= avail
+                let attr = Renderer.body(text, size: size, theme: theme)
+                contentH = bodyView.setText(attr, width: innerW)
+                let fits = contentH <= available
 
                 if fits || !theme.autoFit || size <= floorSize { break }
                 size -= 0.5
@@ -899,14 +1030,12 @@ final class PaneController: NSObject, NSWindowDelegate {
                 bodyTop = title.isEmpty ? topY : headerY - 4
             }
 
-            // Body, clipped so overflow can scroll rather than spill.
-            let bodyBottom = pad + peekH + peekGap
-            let available = max(10, bodyTop - bodyBottom)
-
-            let measured = attr.boundingRect(
-                with: NSSize(width: innerW, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading])
-            let contentH = ceil(measured.height) + 2
+            // Body. bodyView already holds the text laid out at innerW by the
+            // last pass of the loop above; it is sized to the visible area and
+            // draws the text shifted by the scroll offset, so overflow scrolls
+            // rather than spills or gets cut off.
+            available = max(10, bodyTop - bodyBottom)
+            let couldScroll = canScroll
 
             maxScroll = max(0, contentH - available)
             scrollOffset = min(max(scrollOffset, 0), maxScroll)
@@ -914,41 +1043,33 @@ final class PaneController: NSObject, NSWindowDelegate {
             bodyAvailable = available
             bodyContentH = contentH
 
-            bodyLabel.attributedStringValue = attr
-            bodyClip.frame = NSRect(x: pad, y: bodyBottom, width: innerW, height: available)
-            bodyLabel.frame = NSRect(x: 0, y: available - contentH + scrollOffset,
-                                     width: innerW, height: contentH)
-
-            // Peek row: what is coming next, plus a scroll affordance.
-            peekLabel.isHidden = !hasPeek
-            scrollHint.isHidden = !hasPeek
-            if hasPeek {
-                let peekText: String
-                if let up = store.upcoming {
-                    peekText = "Next  \u{2192}  " + up.displayTitle
-                } else {
-                    peekText = "Last page"
-                }
-                peekLabel.attributedStringValue = Renderer.line(
-                    peekText, font: peekFont,
-                    color: .white,
-                    shadow: theme.useShadow)
-
-                hintFont = peekFont
-                hintColor = .white
-                hintShadow = theme.useShadow
-
-                let hintText = scrollGlyph()
-                scrollHint.attributedStringValue = Renderer.line(
-                    hintText, font: hintFont, color: hintColor,
-                    shadow: hintShadow, alignment: .right)
-
-                let hintW: CGFloat = hintText.isEmpty ? 0 : 22
-                peekLabel.frame = NSRect(x: pad, y: pad,
-                                         width: max(10, innerW - hintW - 6), height: peekH)
-                scrollHint.frame = NSRect(x: bounds.width - pad - hintW, y: pad,
-                                          width: hintW, height: peekH)
+            bodyView.frame = NSRect(x: pad, y: bodyBottom, width: innerW, height: available)
+            bodyView.scrollOffset = scrollOffset
+            bodyView.needsDisplay = true
+            if couldScroll != canScroll {
+                DispatchQueue.main.async { [weak self] in self?.onScrollChange?() }
             }
+
+            let hasHint = isAutoScrolling || canScroll
+            let hintH = hasHint ? ceil(scrollFont.ascender - scrollFont.descender) + 4 : 0
+
+             peekLabel.isHidden = true
+             scrollHint.isHidden = !hasHint
+             if hasHint {
+                 hintFont = scrollFont
+                 hintColor = .white
+                 hintShadow = theme.useShadow
+
+                 let hintText = scrollGlyph()
+                 scrollHint.attributedStringValue = Renderer.line(
+                     hintText, font: hintFont, color: hintColor,
+                     shadow: hintShadow, alignment: .right)
+
+                 let hintW: CGFloat = hintText.isEmpty ? 0 : 22
+                 scrollHint.frame = NSRect(x: dots.frame.minX - hintW - 6,
+                                           y: dots.frame.midY - hintH / 2,
+                                           width: hintW, height: hintH)
+             }
 
             // Grab affordance.
             let gripSize: CGFloat = 20

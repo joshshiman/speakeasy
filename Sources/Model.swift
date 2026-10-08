@@ -45,6 +45,11 @@ enum PrefKey {
     static let useShadow = "useShadow"
     static let hairline = "hairline"
     static let palette = "panePalette"
+    static let customPalettes = "paneCustomPalettes"
+    static let customPaletteID = "paneCustomPaletteID"
+    /// Fill opacity override (0...1). Absent or negative means "use the
+    /// palette's own alpha".
+    static let tintAlpha = "tintAlpha"
     static let scrollLines = "scrollLines"
     static let autoScrollSpeed = "autoScrollSpeed"
 
@@ -457,14 +462,65 @@ enum ThemePalette: Int, CaseIterable {
         }
     }
 
+    /// Sets the fill colour only. Background mode, opacity and the fill
+    /// opacity override are separate settings, and picking a colour should
+    /// not quietly reset them.
     func apply() {
-        let theme = Theme()
         UserDefaults.standard.set(rawValue, forKey: PrefKey.palette)
-        UserDefaults.standard.set(0, forKey: PrefKey.background)
-        UserDefaults.standard.set(Double(theme.opacity), forKey: PrefKey.opacity)
         UserDefaults.standard.setColor(tint, forKey: PrefKey.tintColor)
         UserDefaults.standard.setColor(NSColor.white, forKey: PrefKey.textColor)
         UserDefaults.standard.setColor(NSColor.white, forKey: PrefKey.headingColor)
+        UserDefaults.standard.set("", forKey: PrefKey.customPaletteID)
+    }
+}
+
+struct ThemeCustomPalette {
+    let id: String
+    let name: String
+    let color: String
+}
+
+enum ThemeCustomPaletteStore {
+    static func all() -> [ThemeCustomPalette] {
+        let values = UserDefaults.standard.array(forKey: PrefKey.customPalettes) as? [[String: String]] ?? []
+        return values.compactMap {
+            guard let id = $0["id"], let name = $0["name"], let color = $0["color"] else { return nil }
+            return ThemeCustomPalette(id: id, name: name, color: color)
+        }
+    }
+
+    static func save(_ palettes: [ThemeCustomPalette]) {
+        UserDefaults.standard.set(palettes.map {
+            ["id": $0.id, "name": $0.name, "color": $0.color]
+        }, forKey: PrefKey.customPalettes)
+    }
+
+    static func apply(_ palette: ThemeCustomPalette) {
+        UserDefaults.standard.set(palette.id, forKey: PrefKey.customPaletteID)
+        UserDefaults.standard.set(-1, forKey: PrefKey.palette)
+        UserDefaults.standard.setColor(NSColor(hex: palette.color), forKey: PrefKey.tintColor)
+        UserDefaults.standard.setColor(.white, forKey: PrefKey.textColor)
+        UserDefaults.standard.setColor(.white, forKey: PrefKey.headingColor)
+    }
+
+    static func color(for id: String) -> NSColor? {
+        guard let palette = all().first(where: { $0.id == id }) else { return nil }
+        return NSColor(hex: palette.color)
+    }
+}
+
+extension NSColor {
+    convenience init(hex: String) {
+        var value: UInt64 = 0
+        let scanner = Scanner(string: hex.replacingOccurrences(of: "#", with: ""))
+        if !scanner.scanHexInt64(&value) {
+            self.init(srgbRed: 0.07, green: 0.08, blue: 0.10, alpha: 0.78)
+            return
+        }
+        let red = CGFloat((value >> 16) & 0xFF) / 255
+        let green = CGFloat((value >> 8) & 0xFF) / 255
+        let blue = CGFloat(value & 0xFF) / 255
+        self.init(srgbRed: red, green: green, blue: blue, alpha: 0.80)
     }
 }
 
@@ -488,6 +544,14 @@ struct Theme {
     var useShadow = true
     var palette: ThemePalette = .graphite
 
+    var paletteID: String {
+        let customID = UserDefaults.standard.string(forKey: PrefKey.customPaletteID) ?? ""
+        if !customID.isEmpty, ThemeCustomPaletteStore.all().contains(where: { $0.id == customID }) {
+            return customID
+        }
+        return palette.id
+    }
+
     func bodyFont(size: CGFloat) -> NSFont {
         design.font(size: size, weight: weight.value)
     }
@@ -506,6 +570,10 @@ struct Theme {
         t.background = PaneBackground(rawValue: d.integer(forKey: PrefKey.background)) ?? .glass
         t.opacity = CGFloat(d.double(forKey: PrefKey.opacity))
         t.tint = d.color(forKey: PrefKey.tintColor, fallback: t.tint)
+        if d.object(forKey: PrefKey.tintAlpha) != nil {
+            let alpha = d.double(forKey: PrefKey.tintAlpha)
+            if alpha >= 0 { t.tint = t.tint.withAlphaComponent(CGFloat(min(alpha, 1))) }
+        }
         t.text = d.color(forKey: PrefKey.textColor, fallback: t.text)
         t.heading = d.color(forKey: PrefKey.headingColor, fallback: t.heading)
         t.fontSize = CGFloat(d.double(forKey: PrefKey.fontSize))
@@ -755,18 +823,115 @@ final class NotesStore {
         return true
     }
 
+    /// A name that is safe to use as a file name: no path separators, no
+    /// leading dot (which would hide the file), no surrounding whitespace.
+    static func sanitizedDeckName(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        while name.hasPrefix(".") { name.removeFirst() }
+        return name.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Renames the current file in place, keeping its folder and extension.
+    ///
+    /// Renaming to the same name is a no-op rather than producing "Name 2",
+    /// and a change of case only ("untitled" to "Untitled") goes through a
+    /// temporary name, since the default Mac file system treats the two as
+    /// the same file.
     @discardableResult
-    func renameCurrentDeck(to name: String) -> Bool {
+    func renameCurrentDeck(to rawName: String) -> Bool {
+        let name = NotesStore.sanitizedDeckName(rawName)
         guard !name.isEmpty else { return false }
+        guard name != currentDeckName else { return true }
         saveNow()
+
         let fm = FileManager.default
-        let target = freshPath(for: name)
-        guard (try? fm.moveItem(atPath: path, toPath: target)) != nil else { return false }
+        let dir = (path as NSString).deletingLastPathComponent
+        let currentExt = (path as NSString).pathExtension
+        let ext = currentExt.isEmpty ? "md" : currentExt
+        let caseOnly = name.lowercased() == currentDeckName.lowercased()
+
+        var target = (dir as NSString).appendingPathComponent("\(name).\(ext)")
+        if !caseOnly {
+            var n = 2
+            while fm.fileExists(atPath: target) {
+                target = (dir as NSString).appendingPathComponent("\(name) \(n).\(ext)")
+                n += 1
+            }
+        }
+
+        do {
+            if caseOnly {
+                let temp = (dir as NSString).appendingPathComponent(
+                    ".speakeasy-rename-\(UUID().uuidString).\(ext)")
+                try fm.moveItem(atPath: path, toPath: temp)
+                try fm.moveItem(atPath: temp, toPath: target)
+            } else {
+                try fm.moveItem(atPath: path, toPath: target)
+            }
+        } catch {
+            NSLog("SpeakEasy: could not rename %@: %@", path, "\(error)")
+            return false
+        }
+        // Set the key directly: the `path` setter would save and reload.
         UserDefaults.standard.set(target, forKey: PrefKey.notesPath)
-        lastStamp = nil
-        lastSize = -1
+        recordStamp()
         onChange?()
         return true
+    }
+
+    /// Moves the current file to the Trash and opens another deck from the
+    /// folder, or a fresh one if that was the last.
+    @discardableResult
+    func trashCurrentDeck() -> Bool {
+        // Drop any pending save: it would write the file straight back.
+        saveTimer?.invalidate()
+        saveTimer = nil
+
+        let old = path
+        let fm = FileManager.default
+        if fm.fileExists(atPath: old) {
+            do {
+                try fm.trashItem(at: URL(fileURLWithPath: old), resultingItemURL: nil)
+            } catch {
+                NSLog("SpeakEasy: could not move %@ to the Trash: %@", old, "\(error)")
+                return false
+            }
+        }
+
+        let remaining = availableDecks().filter { $0 != old && fm.fileExists(atPath: $0) }
+        let next = remaining.first ?? freshPath(for: "Notes")
+        // Not through the `path` setter, which would save the deleted deck.
+        UserDefaults.standard.set(next, forKey: PrefKey.notesPath)
+        lastStamp = nil
+        lastSize = -1
+        index = 0
+        ensureFileExists()
+        reloadFromDisk()
+        return true
+    }
+
+    /// Point the deck picker at another folder and open something in it.
+    func useDeckFolder(_ folder: String) {
+        saveNow()
+        deckFolder = folder
+        let decks = availableDecks().filter {
+            ($0 as NSString).deletingLastPathComponent == folder
+        }
+        if let first = decks.first {
+            switchToDeck(first)
+        } else {
+            createDeck(named: "Notes")
+        }
+    }
+
+    /// Open a notes file from anywhere; its folder becomes the deck folder.
+    func openFile(_ file: String) {
+        saveNow()
+        deckFolder = (file as NSString).deletingLastPathComponent
+        switchToDeck(file)
+        onChange?()
     }
 
     @discardableResult
@@ -959,6 +1124,38 @@ final class NotesStore {
         onChange?()
     }
 
+    /// Title and body in one step: one save, one change notification. The
+    /// desktop app sends both together so a half-applied edit is never echoed
+    /// back to it.
+    func updatePage(at i: Int, title: String, body: String) {
+        guard pages.indices.contains(i),
+              pages[i].title != title || pages[i].body != body else { return }
+        pages[i].title = title
+        pages[i].body = body
+        scheduleSave()
+        onChange?()
+    }
+
+    /// Put a page back, e.g. to undo a delete.
+    func insertPage(_ page: Page, at i: Int) {
+        let at = min(max(i, 0), pages.count)
+        pages.insert(page, at: at)
+        index = at
+        scheduleSave()
+        onChange?()
+    }
+
+    @discardableResult
+    func duplicatePage(at i: Int) -> Int {
+        guard pages.indices.contains(i) else { return index }
+        let at = i + 1
+        pages.insert(pages[i], at: at)
+        index = at
+        scheduleSave()
+        onChange?()
+        return at
+    }
+
     @discardableResult
     func addPage(after i: Int) -> Int {
         let at = min(max(i + 1, 0), pages.count)
@@ -973,7 +1170,10 @@ final class NotesStore {
         guard pages.indices.contains(i) else { return }
         pages.remove(at: i)
         if pages.isEmpty { pages = [Page(title: "", body: "")] }
-        index = min(i, pages.count - 1)
+        // Deleting a page above the current one keeps you on the same page;
+        // deleting the current one lands on the page that took its place.
+        if i < index { index -= 1 }
+        index = min(max(index, 0), pages.count - 1)
         scheduleSave()
         onChange?()
     }
@@ -1056,7 +1256,12 @@ enum Renderer {
             piece.addAttributes(attrs, range: NSRange(location: 0, length: piece.length))
             out.append(piece)
             if i < lines.count - 1 {
-                out.append(NSAttributedString(string: "\n"))
+                // The newline belongs to this paragraph, so it carries the same
+                // font and spacing. Bare, it would fall back to 12pt Helvetica
+                // and blank lines would come out a different height.
+                var newlineAttrs = attrs
+                newlineAttrs[.font] = bodyFont
+                out.append(NSAttributedString(string: "\n", attributes: newlineAttrs))
             }
         }
         return out
@@ -1104,9 +1309,14 @@ enum Renderer {
             } else if match.range(at: 3).location != NSNotFound {
                 result.append(NSAttributedString(string: text.substring(with: match.range(at: 4)), attributes: [.font: italic]))
             } else if match.range(at: 5).location != NSNotFound {
-                result.append(NSAttributedString(string: text.substring(with: match.range(at: 5)), attributes: [.font: mono]))
+                result.append(NSAttributedString(string: text.substring(with: match.range(at: 5)),
+                                                 attributes: [.font: regular,
+                                                              .strikethroughStyle: NSUnderlineStyle.single.rawValue]))
             } else {
-                result.append(NSAttributedString(string: text.substring(with: match.range), attributes: [.font: regular]))
+                // `code`: drop the backticks, set it in the monospaced face.
+                let code = text.substring(with: match.range)
+                result.append(NSAttributedString(string: String(code.dropFirst().dropLast()),
+                                                 attributes: [.font: mono]))
             }
             cursor = match.range.location + match.range.length
         }
