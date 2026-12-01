@@ -4,7 +4,7 @@ Speaker notes that screen-sharing tools can't see.
 
 A pane floats above whatever you're demoing and shows one card of notes at a time. The window sets `NSWindow.sharingType = .none` and sits at shield level, so Zoom, Teams, Meet, QuickTime and `screencapture` all skip it — the same mechanism password managers use to stay out of screenshots. You see your notes; the room sees your demo.
 
-> **Status.** This is the `rewrite` branch. The Swift package, the card model and the wire protocol are in place, with check suites that lock them; the React canvas, the Rust transport and the helper's pane are being written against them. `PROTOCOL.md` and `DESIGN-FLOW.md` are the contract; where this document describes UI that isn't wired up yet, those two files are what it is being built to. `build-native.sh` still names the v1 source files, so `npm run build:native` fails until the helper target lands.
+> **Status.** This is the `rewrite` branch, and it runs end to end: `npm install && npm run build:native && cd app && npm run tauri dev` starts the shell, the helper and the pane. Every Swift layer has a check suite (`swift run SpeakEasyChecks`), the Rust transport has cargo tests, and `npm run build` typechecks the frontend. What is still rough is the product rather than the plumbing: free 2D placement versus the ordered flow is undecided (DESIGN-FLOW.md), and the pane is the only view that has been judged by eye.
 
 ## Cards on a canvas
 
