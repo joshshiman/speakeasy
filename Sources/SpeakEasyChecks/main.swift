@@ -12,6 +12,7 @@ let suites: [(name: String, run: () -> Void)] = [
     ("pptx", PowerPointChecks.run),
     ("protocol", ProtocolChecks.run),
     ("render", RenderChecks.run),
+    ("store", StoreChecks.run),
 ]
 
 let only = CommandLine.arguments.dropFirst().first
