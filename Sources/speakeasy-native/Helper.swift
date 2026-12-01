@@ -36,6 +36,11 @@ final class Helper {
     /// pane already has (which would reset its scroll on every keystroke).
     private var shownCardID: UUID?
     private var lastPaneState: PaneStatus
+    /// The last state actually sent. A command that changed nothing must not
+    /// produce a snapshot, or the editor re-renders, reports its caret back,
+    /// and the helper answers with another identical snapshot — a loop that
+    /// looks like a busy app and burns a core.
+    private var lastSent: Snapshot?
 
     // MARK: - Lifecycle
 
@@ -95,8 +100,12 @@ final class Helper {
         )
     }
 
-    func broadcast() {
-        emit?(BridgeEvent(.snapshot, snapshot: snapshot))
+    /// Send the state, or nothing when it is the state the shell already has.
+    func broadcast(force: Bool = false) {
+        let current = snapshot
+        if !force, current == lastSent { return }
+        lastSent = current
+        emit?(BridgeEvent(.snapshot, snapshot: current))
     }
 
     /// Pane-driven changes (a drag starting, a snap, scrolling to the end) are
@@ -140,7 +149,7 @@ final class Helper {
 
         switch request.command {
         case .snapshot:
-            broadcast()
+            broadcast(force: true)
 
         case .setActiveCard:
             let id = try args.uuid("id")
