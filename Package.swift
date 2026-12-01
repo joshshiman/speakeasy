@@ -50,7 +50,7 @@ let package = Package(
             name: "SpeakEasyChecks",
             dependencies: [
                 "SpeakEasyModel", "SpeakEasyLayout", "SpeakEasyRender",
-                "SpeakEasyStore", "SpeakEasyProtocol",
+                "SpeakEasyStore", "SpeakEasyProtocol", "SpeakEasyPane",
             ]
         ),
     ]

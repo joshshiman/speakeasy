@@ -9,6 +9,7 @@ import Foundation
 let suites: [(name: String, run: () -> Void)] = [
     ("cards", CardsChecks.run),
     ("layout", LayoutChecks.run),
+    ("pane", PaneChecks.run),
     ("pptx", PowerPointChecks.run),
     ("protocol", ProtocolChecks.run),
     ("render", RenderChecks.run),
