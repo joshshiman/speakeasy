@@ -22,6 +22,10 @@ import {
     type FormatAction,
 } from "./text";
 import { Icon } from "./ui";
+import { segments } from "./docText";
+
+const PLACEHOLDER =
+    "# Card one\n\nThe next thing you want to say.\n\n---\n\n# Card two\n\n- one idea per line\n- **bold** what matters";
 
 const TOOLBAR: {
     action: FormatAction;
@@ -50,7 +54,6 @@ type DeckEditorProps = {
     cards: Card[];
     activeID: string | null;
     reveal: RevealRequest | null;
-    saveState: SaveState;
     onChangeText: (text: string) => void;
     onCaretCard: (id: string) => void;
     onGoToCard: (id: string) => void;
@@ -129,7 +132,6 @@ export function DeckEditor({
     cards,
     activeID,
     reveal,
-    saveState,
     onChangeText,
     onCaretCard,
     onGoToCard,
@@ -137,9 +139,11 @@ export function DeckEditor({
 }: DeckEditorProps) {
     const element = useRef<HTMLTextAreaElement>(null);
     const track = useRef<HTMLDivElement>(null);
+    const mirror = useRef<HTMLDivElement>(null);
     const pendingSelection = useRef<{ start: number; end: number } | null>(null);
     const revealed = useRef(0);
     const [tops, setTops] = useState<number[]>([]);
+    const [selection, setSelection] = useState({ start: 0, end: 0 });
 
     const bounds = useMemo(() => chunkBounds(text), [text]);
     const words = useMemo(() => countWords(text), [text]);
@@ -173,6 +177,21 @@ export function DeckEditor({
         observer.observe(area);
         return () => observer.disconnect();
     }, [measure]);
+
+    /**
+     * The colouring layer is pinned to the textarea's scroll, so it must be
+     * driven from every path that scrolls: the wheel, and the two places below
+     * that set `scrollTop` themselves.
+     */
+    const syncScroll = useCallback(() => {
+        const area = element.current;
+        const layer = mirror.current;
+        if (!area || !layer) return;
+        layer.style.transform = `translateY(${-area.scrollTop}px)`;
+        if (track.current) {
+            track.current.style.transform = `translateY(${-area.scrollTop}px)`;
+        }
+    }, []);
 
     // Put the caret back where the formatting edit left it, before paint.
     useLayoutEffect(() => {
@@ -231,16 +250,35 @@ export function DeckEditor({
                 area.scrollTop = top - area.clientHeight + margin;
             }
         }
-        if (track.current) {
-            track.current.style.transform = `translateY(${-area.scrollTop}px)`;
-        }
-    }, [text]);
+        syncScroll();
+    }, [text, syncScroll]);
+
+    // `onSelect` alone misses selections made with the keyboard or a drag that
+    // starts outside the field, and the toolbar is the only affordance for
+    // formatting, so follow the document's own selectionchange too.
+    useEffect(() => {
+        const onSelectionChange = () => {
+            const area = element.current;
+            if (!area || document.activeElement !== area) return;
+            setSelection({
+                start: area.selectionStart ?? 0,
+                end: area.selectionEnd ?? 0,
+            });
+        };
+        document.addEventListener("selectionchange", onSelectionChange);
+        return () =>
+            document.removeEventListener("selectionchange", onSelectionChange);
+    }, []);
 
     const reportCaret = useCallback(() => {
         const area = element.current;
         if (!area || !cards.length) return;
         if (!area.value.trim()) return;
         lastCaret.current = area.selectionStart ?? 0;
+        setSelection({
+            start: area.selectionStart ?? 0,
+            end: area.selectionEnd ?? 0,
+        });
         const index = cardIndexAt(area.value, spans, area.selectionStart ?? 0);
         const card = cards[index];
         if (card) onCaretCard(card.id);
@@ -265,13 +303,11 @@ export function DeckEditor({
         if (typeof top === "number") {
             area.scrollTop = Math.max(0, top - area.clientHeight / 3);
         }
-        if (track.current) {
-            track.current.style.transform = `translateY(${-area.scrollTop}px)`;
-        }
+        syncScroll();
         // The caret just moved to a card the pane may not know about yet.
         // Report it now so a stale debounced report cannot win.
         reportCaret();
-    }, [reveal, cards, spans, reportCaret]);
+    }, [reveal, cards, spans, reportCaret, syncScroll]);
 
     // When the helper re-derives the cards from a save, the caret is now in a
     // card that did not exist a moment ago (you typed `---`). Catch up once.
@@ -312,25 +348,78 @@ export function DeckEditor({
         }
     };
 
-    const saveLabel =
-        saveState === "saving"
-            ? "Saving…"
-            : saveState === "dirty"
-              ? "Unsaved"
-              : "Saved";
+    const selected = selection.end > selection.start;
 
     return (
-        <section className="editor" aria-label="Deck source">
-            <header className="editor-toolbar">
-                <div className="editor-heading">
-                    <h2 className="section-label">Deck source</h2>
-                    <span className="editor-count">
-                        {cards.length} card{cards.length === 1 ? "" : "s"} · {words}{" "}
-                        word{words === 1 ? "" : "s"} · {speakingTime(words)}
-                    </span>
+        <section className="editor" aria-label="Deck">
+            <div className="doc">
+                <textarea
+                    ref={element}
+                    className="deck-source"
+                    value={text}
+                    aria-label="The deck, as markdown"
+                    aria-describedby="deck-source-hint"
+                    spellCheck
+                    placeholder={PLACEHOLDER}
+                    onChange={(event) => {
+                        typing.current = true;
+                        onChangeText(event.target.value);
+                        reportCaret();
+                    }}
+                    onSelect={reportCaret}
+                    onKeyUp={reportCaret}
+                    onClick={reportCaret}
+                    onKeyDown={onKeyDown}
+                    onScroll={syncScroll}
+                />
+
+                {/* The same characters, coloured. See docText.ts: it is not a
+                    renderer, it is a paint layer under the real textarea, and
+                    it may never change a glyph's metrics. */}
+                <div className="doc-view" aria-hidden="true">
+                    <div className="doc-view-inner" ref={mirror}>
+                        {segments(text || PLACEHOLDER).map((part, index) => (
+                            <span
+                                key={index}
+                                className={
+                                    part.kind === "text" ? undefined : part.kind
+                                }
+                            >
+                                {part.text}
+                            </span>
+                        ))}
+                    </div>
                 </div>
 
-                <div className="format-toolbar" role="toolbar" aria-label="Formatting">
+                <div className="deck-rail" aria-hidden="true">
+                    <div className="rail-track" ref={track}>
+                        {tops.length === cards.length
+                            ? cards.map((card, index) => (
+                                  <button
+                                      key={`rail-${card.id}`}
+                                      type="button"
+                                      tabIndex={-1}
+                                      className={`rail-chip ${card.id === activeID ? "active" : ""}`.trim()}
+                                      style={{ top: tops[index] }}
+                                      aria-label={`Go to card ${index + 1}`}
+                                      title={`Card ${index + 1}`}
+                                      onClick={() => onGoToCard(card.id)}
+                                  >
+                                      {index + 1}
+                                  </button>
+                              ))
+                            : null}
+                    </div>
+                </div>
+            </div>
+
+            <p className="doc-meta" id="deck-source-hint">
+                {cards.length} card{cards.length === 1 ? "" : "s"} · {words} word
+                {words === 1 ? "" : "s"} · {speakingTime(words)}
+            </p>
+
+            {selected ? (
+                <div className="selection-tools" role="toolbar" aria-label="Formatting">
                     {TOOLBAR.map((tool) => (
                         <button
                             key={tool.action}
@@ -345,70 +434,7 @@ export function DeckEditor({
                         </button>
                     ))}
                 </div>
-
-                <span
-                    className={`editor-save ${saveState}`}
-                    role="status"
-                    aria-live="polite"
-                >
-                    {saveState === "saved" ? <Icon name="check" size={12} /> : null}
-                    {saveLabel}
-                </span>
-            </header>
-
-            <div className="deck-wrap">
-                <textarea
-                    ref={element}
-                    className="deck-source"
-                    value={text}
-                    aria-label="Deck source, markdown"
-                    aria-describedby="deck-source-hint"
-                    spellCheck
-                    placeholder={
-                        "# Card one\n\nThe next thing you want to say.\n\n---\n\n# Card two\n\n- one idea per line\n- **bold** what matters"
-                    }
-                    onChange={(event) => {
-                        typing.current = true;
-                        onChangeText(event.target.value);
-                        reportCaret();
-                    }}
-                    onSelect={reportCaret}
-                    onKeyUp={reportCaret}
-                    onClick={reportCaret}
-                    onKeyDown={onKeyDown}
-                    onScroll={(event) => {
-                        if (track.current) {
-                            track.current.style.transform = `translateY(${-event.currentTarget.scrollTop}px)`;
-                        }
-                    }}
-                />
-
-                <div className="deck-rail">
-                    <div className="rail-track" ref={track}>
-                        {tops.length === cards.length
-                            ? cards.map((card, index) => (
-                                  <button
-                                      key={`rail-${card.id}`}
-                                      type="button"
-                                      tabIndex={-1}
-                                      className={`rail-chip ${card.id === activeID ? "active" : ""}`.trim()}
-                                      style={{ top: tops[index] }}
-                                      aria-label={`Go to card ${index + 1}`}
-                                      title={`Card ${index + 1}`}
-                                      onClick={() => onGoToCard(card.id)}
-                                  >
-                                      Card {index + 1}
-                                  </button>
-                              ))
-                            : null}
-                    </div>
-                </div>
-            </div>
-
-            <p className="deck-hint" id="deck-source-hint">
-                One document. <code>---</code> on its own line starts the next card.
-                The first <code># </code> line of a card is its title.
-            </p>
+            ) : null}
         </section>
     );
 }

@@ -476,125 +476,87 @@ export default function App() {
     return (
         <div className="app">
             <header className="topbar" data-tauri-drag-region>
-                <div className="brand-row" data-tauri-drag-region>
-                    <span className="brand-mark" aria-hidden="true" />
-                    <span className="wordmark">SpeakEasy</span>
-                    <span className="topbar-divider" aria-hidden="true" />
-                    <button
-                        type="button"
-                        className="deck-button"
-                        aria-haspopup="menu"
-                        aria-expanded={deckMenu !== null}
-                        title="Deck menu (click) or rename (double-click)"
-                        onClick={(event) => {
-                            const rect =
-                                event.currentTarget.getBoundingClientRect();
-                            setDeckMenu(
-                                deckMenu
-                                    ? null
-                                    : { x: rect.left, y: rect.bottom + 6 },
-                            );
-                        }}
-                        onDoubleClick={() => {
-                            setDeckMenu(null);
-                            setRenaming(true);
-                        }}
-                    >
-                        <Icon name="file" size={14} />
-                        <span className="deck-name">{snapshot.deck.name}</span>
-                        <Icon name="chevronDown" size={13} />
-                    </button>
-                    <button
-                        type="button"
-                        className="icon-button"
-                        onClick={() => setRenaming(true)}
-                        aria-label="Rename deck"
-                        title="Rename deck"
-                    >
-                        <Icon name="pencil" size={14} />
-                    </button>
-                </div>
+                <button
+                    type="button"
+                    className="deck-name"
+                    aria-haspopup="menu"
+                    aria-expanded={deckMenu !== null}
+                    title="Rename (double-click) or deck menu (click)"
+                    onClick={(event) => {
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        setDeckMenu(
+                            deckMenu ? null : { x: rect.left, y: rect.bottom + 8 },
+                        );
+                    }}
+                    onDoubleClick={() => {
+                        setDeckMenu(null);
+                        setRenaming(true);
+                    }}
+                >
+                    {snapshot.deck.name}
+                </button>
+
+                <span className={`save-word ${saveState}`} role="status" aria-live="polite">
+                    {saveState === "saving"
+                        ? "Saving…"
+                        : saveState === "dirty"
+                          ? "Unsaved"
+                          : "Saved"}
+                </span>
 
                 <div className="topbar-spacer" data-tauri-drag-region />
 
-                <div className="topbar-actions">
-                    <span className="position-chip">
-                        {activeCard
-                            ? `Card ${activeIndex + 1} of ${cards.length}`
-                            : `${cards.length} cards`}
-                    </span>
-                    <button
-                        type="button"
-                        className={`icon-button ${rail ? "on" : ""}`.trim()}
-                        aria-pressed={rail}
-                        aria-label="Card outline"
-                        title="Show or hide the card outline"
-                        onClick={() => setRail((open) => !open)}
-                    >
-                        <Icon name="list" size={15} />
-                    </button>
-                    <button
-                        type="button"
-                        className={`pane-pill ${snapshot.pane.visible ? "on" : ""}`.trim()}
-                        aria-pressed={snapshot.pane.visible}
-                        aria-label={
-                            snapshot.pane.visible
-                                ? "Hide presenter pane"
-                                : "Show presenter pane"
-                        }
-                        title={`${snapshot.pane.visible ? "Hide" : "Show"} the pane (⇧⌘P)`}
-                        onClick={togglePane}
-                    >
-                        <i className="dot" aria-hidden="true" />
-                        {snapshot.pane.visible ? "Pane on" : "Pane off"}
-                    </button>
-                    <button
-                        type="button"
-                        className={`button present ${snapshot.pane.visible ? "on" : ""}`.trim()}
-                        onClick={togglePane}
-                        aria-pressed={snapshot.pane.visible}
-                        disabled={cards.length === 0}
-                        title="Present the active card (⇧⌘P)"
-                    >
-                        <Icon
-                            name={snapshot.pane.visible ? "pause" : "play"}
-                            size={14}
-                        />
-                        {snapshot.pane.visible ? "Presenting" : "Present"}
-                        <kbd>⇧⌘P</kbd>
-                    </button>
+                {rail ? null : (
                     <button
                         type="button"
                         className="icon-button"
-                        onClick={() => setSettings(true)}
-                        aria-label="Settings"
-                        title="Settings (⌘,)"
+                        onClick={() => setRail(true)}
+                        aria-label="Show cards"
+                        title="Show cards"
                     >
-                        <Icon name="settings" size={15} />
+                        <Icon name="list" size={15} />
                     </button>
-                </div>
+                )}
+
+                <button
+                    type="button"
+                    className={`pane-toggle ${snapshot.pane.visible ? "on" : ""}`.trim()}
+                    aria-pressed={snapshot.pane.visible}
+                    onClick={togglePane}
+                    title={`${snapshot.pane.visible ? "Hide" : "Show"} the pane (⇧⌘P)`}
+                >
+                    <i className="dot" aria-hidden="true" />
+                    Pane
+                </button>
+
+                <button
+                    type="button"
+                    className={`button present ${snapshot.pane.visible ? "on" : ""}`.trim()}
+                    onClick={togglePane}
+                    aria-pressed={snapshot.pane.visible}
+                    disabled={cards.length === 0}
+                    title="Present the active card (⇧⌘P)"
+                >
+                    {snapshot.pane.visible ? "Presenting" : "Present"}
+                </button>
+
+                <button
+                    type="button"
+                    className="icon-button"
+                    onClick={() => setSettings(true)}
+                    aria-label="Settings"
+                    title="Settings"
+                >
+                    <Icon name="settings" size={15} />
+                </button>
             </header>
 
             <main className={`workspace ${rail ? "with-rail" : ""}`.trim()}>
-                <DeckEditor
-                    text={doc}
-                    spans={snapshot.spans}
-                    cards={cards}
-                    activeID={snapshot.activeCardID}
-                    reveal={reveal}
-                    saveState={saveState}
-                    onChangeText={editDoc}
-                    onCaretCard={caretCard}
-                    onGoToCard={goTo}
-                    onFlush={() => void save.push()}
-                />
-
                 {rail ? (
                     <Canvas
                         cards={cards}
                         activeID={snapshot.activeCardID}
                         filter={filter}
-                        compact
                         onFilterChange={setFilter}
                         renderStyle={renderStyle}
                         onSelect={alignTo}
@@ -605,31 +567,19 @@ export default function App() {
                         onDelete={deleteCard}
                     />
                 ) : null}
-            </main>
 
-            <footer className="statusbar">
-                <span className="status-left">
-                    {activeCard ? (
-                        <>
-                            <span className="status-dot" aria-hidden="true" />
-                            Card {activeIndex + 1} · {activeWords} word
-                            {activeWords === 1 ? "" : "s"} ·{" "}
-                            {speakingTime(activeWords)}
-                        </>
-                    ) : (
-                        "No active card"
-                    )}
-                </span>
-                <span className="status-right">
-                    {cards.length} card{cards.length === 1 ? "" : "s"} ·{" "}
-                    {totalWords} word{totalWords === 1 ? "" : "s"} in the deck
-                    {bridge.mode === "mock" ? (
-                        <span className="mode-badge" title="Running outside Tauri">
-                            Browser preview
-                        </span>
-                    ) : null}
-                </span>
-            </footer>
+                <DeckEditor
+                    text={doc}
+                    spans={snapshot.spans}
+                    cards={cards}
+                    activeID={snapshot.activeCardID}
+                    reveal={reveal}
+                    onChangeText={editDoc}
+                    onCaretCard={caretCard}
+                    onGoToCard={goTo}
+                    onFlush={() => void save.push()}
+                />
+            </main>
 
             {deckMenu ? (
                 <Menu

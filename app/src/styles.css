@@ -590,3 +590,713 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }
+
+/* ==========================================================================
+   v2 shell
+   One bar, one column of cards, one document. Everything below supersedes the
+   earlier three-region layout; the legacy selectors at the end of this block
+   are switched off rather than deleted, so nothing in the old tree can leak
+   back in through a rule this block forgot to override.
+   ========================================================================== */
+
+:root {
+  --paper: #ffffff;
+  --shell: #f4f4f2;
+  --hair: #e8e8e4;
+  --ink: #1d1d1c;
+  --muted: #7c7c78;
+  --faint: #a8a8a3;
+}
+
+html, body, #root { background: var(--shell); }
+
+.app {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+  background: var(--shell);
+}
+
+/* ---- top bar: six things, no labels ------------------------------------- */
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 60px;
+  padding: 26px 14px 0 18px;
+  background: var(--shell);
+  border: 0;
+}
+
+.deck-name {
+  max-width: 40ch;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 4px 6px;
+  margin-left: -6px;
+  border: 0;
+  background: none;
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  color: var(--ink);
+  border-radius: 5px;
+}
+.deck-name:hover { background: rgba(0, 0, 0, 0.045); }
+
+.save-word {
+  font-size: 11.5px;
+  color: var(--faint);
+  min-width: 5ch;
+}
+.save-word.saving { color: var(--muted); }
+.save-word.dirty { color: #b07a2a; }
+.save-word.saved { color: var(--faint); }
+
+.topbar-spacer { flex: 1; min-width: 20px; }
+
+.topbar .icon-button {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+}
+.topbar .icon-button:hover { background: rgba(0, 0, 0, 0.05); color: var(--ink); }
+
+.pane-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.pane-toggle:hover { background: rgba(0, 0, 0, 0.05); color: var(--ink); }
+.pane-toggle .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+  box-shadow: none;
+}
+.pane-toggle.on { color: var(--ink); }
+.pane-toggle.on .dot { background: var(--green); }
+
+.button.present {
+  height: 28px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--green);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 550;
+  letter-spacing: 0.005em;
+  box-shadow: none;
+}
+.button.present:hover { background: #527032; }
+.button.present.on { background: #6b8c46; }
+.button.present kbd,
+.button.present .icon { display: none; }
+
+/* ---- workspace ---------------------------------------------------------- */
+
+.workspace {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.workspace.with-rail { grid-template-columns: 132px minmax(0, 1fr); }
+
+/* ---- navigator: thumbnails only ----------------------------------------- */
+
+.navigator {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 10px 10px 12px;
+  background: var(--shell);
+  border: 0;
+  border-right: 1px solid var(--hair);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.nav-card {
+  position: relative;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 6px;
+  cursor: default;
+}
+.nav-frame {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  aspect-ratio: 340 / 211;
+  border-radius: 5px;
+  background: #21252c;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.06);
+  transition: box-shadow 120ms ease-out;
+}
+.nav-frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.nav-blank { display: block; width: 100%; height: 100%; background: #21252c; }
+.nav-card:hover .nav-frame {
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+.nav-card.active .nav-frame {
+  box-shadow: 0 0 0 2px var(--green), 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+.nav-card.dragging { opacity: 0.4; }
+.nav-card.drop-before .nav-frame,
+.nav-card.drop-after .nav-frame { box-shadow: 0 0 0 2px var(--ink); }
+
+.nav-index {
+  display: block;
+  padding: 3px 1px 0;
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+  pointer-events: none;
+}
+.nav-card.active .nav-index { color: var(--muted); }
+
+.nav-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  margin-top: auto;
+}
+.nav-add {
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--hair);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+}
+.nav-add:hover { color: var(--ink); border-color: #d8d8d3; }
+.nav-clear {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+/* ---- document ----------------------------------------------------------- */
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  background: var(--paper);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.doc {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 792px;
+  margin: 0 auto;
+  padding: 0 74px 0 54px;
+}
+
+.deck-source {
+  display: block;
+  position: relative;
+  inset: auto;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  padding: 34px 8px 96px 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  /* The words are painted by .doc-view underneath; the textarea keeps the
+     caret, the selection and the offsets. See docText.ts. */
+  color: transparent;
+  font-family: "IBM Plex Serif", ui-serif, Georgia, serif;
+  font-size: 16.5px;
+  font-weight: 500;
+  line-height: 1.62;
+  letter-spacing: 0.001em;
+  caret-color: var(--green);
+  tab-size: 4;
+}
+.deck-source::placeholder { color: transparent; }
+.deck-source::selection {
+  background: rgba(94, 125, 60, 0.15);
+  color: transparent;
+}
+.deck-source:focus-visible { outline: 0; }
+
+.doc-view {
+  position: absolute;
+  top: 0;
+  right: 74px;
+  bottom: 0;
+  left: 54px;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  z-index: 1;
+}
+
+/* Every declaration here has a twin on .deck-source. One typeface, one size,
+   one box: that is what keeps the caret on the glyph it belongs to. */
+.doc-view-inner {
+  padding: 34px 8px 96px 0;
+  font-family: "IBM Plex Serif", ui-serif, Georgia, serif;
+  font-size: 16.5px;
+  font-weight: 500;
+  line-height: 1.62;
+  letter-spacing: 0.001em;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  tab-size: 4;
+}
+
+/* Syntax scaffolding: still there, still editable, no longer shouting. */
+.doc-view-inner .mark { color: #c9c9c3; }
+
+/* A heading the pane draws larger. It cannot be larger here — a bigger glyph
+   moves every glyph after it, and the caret would land beside the word instead
+   of in it — so the weight is faked with a sub-pixel shadow, which paints
+   without touching layout. */
+.doc-view-inner .head {
+  color: #14140f;
+  text-shadow: 0.32px 0 0 currentColor;
+}
+
+.doc-rail,
+.deck-rail {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 96px;
+  width: 44px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 3;
+}
+.rail-track { position: relative; }
+.rail-chip {
+  position: absolute;
+  left: 0;
+  width: 34px;
+  height: 22px;
+  padding: 0 10px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: #bdbdb7;
+  text-align: right;
+  font-family: -apple-system, system-ui, sans-serif;
+  font-size: 10.5px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+  transition: color 120ms ease-out;
+}
+.rail-chip:hover { color: var(--muted); background: none; }
+.rail-chip.active {
+  color: #46612c;
+  font-weight: 600;
+  background: none;
+}
+
+.doc-meta {
+  margin: 0;
+  padding: 6px 22px 9px;
+  width: 100%;
+  text-align: right;
+  font-size: 11px;
+  color: var(--faint);
+  background: var(--paper);
+}
+
+/* ---- formatting, only while there is a selection ------------------------ */
+
+.selection-tools {
+  position: fixed;
+  right: 18px;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(18px) saturate(1.6);
+  -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  border: 1px solid var(--hair);
+  border-radius: 9px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
+  animation: tools-in 120ms ease-out;
+  z-index: 20;
+}
+@keyframes tools-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.selection-tools .format-button {
+  width: 28px;
+  height: 26px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-family: -apple-system, system-ui, sans-serif;
+}
+.selection-tools .format-button:hover { background: rgba(0, 0, 0, 0.06); }
+.selection-tools .format-button.strong { font-weight: 700; }
+.selection-tools .format-button.italic { font-style: italic; font-family: ui-serif, Georgia, serif; }
+.selection-tools .format-button.mono { font-family: var(--mono); font-size: 11px; }
+
+/* ---- the old chrome, switched off --------------------------------------- */
+
+.topbar-actions, .brand-row, .position-chip, .topbar-divider,
+.canvas-toolbar, .active-bar, .canvas-count, .canvas-title, .filter-box,
+.filter-clear, .statusbar, .editor-toolbar, .section-label, .editor-heading,
+.editor-count, .editor-save, .deck-hint, .card-caption, .fit-chip { display: none; }
+
+/* ---- chooser: three ways in, no brochure -------------------------------- */
+
+.chooser {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  background: var(--shell);
+}
+
+.chooser-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  height: 60px;
+  padding: 26px 18px 0 20px;
+  border: 0;
+}
+
+.chooser-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chooser-brand .brand-mark {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+}
+.chooser-brand .wordmark {
+  font-family: "IBM Plex Serif", ui-serif, Georgia, serif;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.chooser .link-button {
+  border: 0;
+  background: none;
+  padding: 4px 6px;
+  margin-right: -6px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.chooser .link-button:hover { background: rgba(0, 0, 0, 0.045); color: var(--ink); }
+
+.chooser-main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: max(6vh, 28px) 24px 40px;
+}
+
+.chooser-intro, .chooser-footer, .chooser-prompt, .detail-heading,
+.split-footnote, .split-detail, .door-subtitle, .name-field .section-label {
+  display: none;
+}
+
+.doors {
+  display: flex;
+  flex-direction: column;
+  width: 400px;
+  max-width: 100%;
+  flex: none;
+  overflow: hidden;
+  background: var(--paper);
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.door {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px;
+  min-height: 0;
+  border: 0;
+  border-top: 1px solid #f0f0ec;
+  background: none;
+  text-align: left;
+  border-radius: 0;
+  box-shadow: none;
+}
+.door:first-child { border-top: 0; }
+.door:last-child { border-radius: 0; }
+.door:hover {
+  background: #fafaf8;
+  border-color: transparent;
+  border-top-color: #f0f0ec;
+  box-shadow: none;
+  transform: none;
+}
+.door.selected {
+  background: #f5f7f1;
+  border-color: transparent;
+  border-top-color: #f0f0ec;
+  box-shadow: none;
+}
+/* The card-era door was a 40px green tile; a row wants a 17px glyph. */
+.door-icon {
+  display: flex;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  color: var(--muted);
+  background: none;
+  border-radius: 0;
+}
+.door.selected .door-icon { color: var(--green); background: none; }
+.door-title {
+  display: block;
+  font-size: 13.5px;
+  color: var(--ink);
+  letter-spacing: -0.002em;
+}
+.door-hint {
+  display: block;
+  margin: 2px 0 0;
+  padding: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--faint);
+}
+
+.chooser-detail {
+  width: 520px;
+  max-width: 100%;
+  flex: none;
+}
+
+.detail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  background: var(--paper);
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+}
+
+.chooser .section-label {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 10.5px;
+  letter-spacing: 0.01em;
+  color: var(--faint);
+  text-transform: none;
+}
+
+.notes-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 168px;
+  gap: 14px;
+  align-items: start;
+}
+
+.paste-area {
+  display: block;
+  width: 100%;
+  height: 148px;
+  padding: 10px 12px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: #fdfdfb;
+  color: var(--ink);
+  font-family: "IBM Plex Serif", ui-serif, Georgia, serif;
+  font-size: 13px;
+  line-height: 1.55;
+  resize: none;
+}
+.paste-area::placeholder { color: #c3c3be; }
+.paste-area:focus { outline: 0; border-color: #c9d2b8; background: #fff; }
+
+.split-panel {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.split-option {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  margin: 0 -6px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.split-option:hover { background: #f7f7f4; }
+.split-option.selected { color: var(--ink); }
+.split-option input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  border: 1px solid #cfcfc9;
+  border-radius: 50%;
+  background: none;
+}
+.split-option.selected input {
+  border-color: var(--green);
+  box-shadow: inset 0 0 0 2.5px var(--paper), inset 0 0 0 6px var(--green);
+}
+.split-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.split-count {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+
+.split-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 2px 0 0;
+  border: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.split-preview li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 6px;
+  align-items: baseline;
+}
+.split-preview li > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.split-preview .preview-index {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+  text-align: right;
+}
+.split-preview .untitled { color: var(--faint); font-style: italic; }
+.split-preview .preview-more { color: var(--faint); font-size: 11px; }
+
+.detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chooser .text-field {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: #fdfdfb;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.chooser .text-field::placeholder { color: #b9b9b3; }
+.chooser .text-field:focus { outline: 0; border-color: #c9d2b8; background: #fff; }
+
+.chooser .button.primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--green);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.chooser .button.primary:hover { background: #527032; }
+.chooser .button.primary:disabled { opacity: 0.4; }
+
+.detail-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--faint);
+}

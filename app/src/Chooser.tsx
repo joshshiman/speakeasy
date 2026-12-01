@@ -26,23 +26,23 @@ const DOORS: {
 }[] = [
     {
         id: "deck",
-        title: "From a deck",
-        subtitle: ".pptx",
-        hint: "Speaker notes become cards",
+        title: "PowerPoint deck",
+        subtitle: "",
+        hint: "One card per slide of speaker notes",
         icon: "ppt",
     },
     {
         id: "notes",
-        title: "From my notes",
-        subtitle: "Paste",
-        hint: "Markdown or rich text, split into cards",
+        title: "Paste notes",
+        subtitle: "",
+        hint: "Split into cards as you go",
         icon: "notes",
     },
     {
         id: "scratch",
-        title: "From scratch",
-        subtitle: "Canvas",
-        hint: "One blank card, start typing",
+        title: "Blank card",
+        subtitle: "",
+        hint: "Start with nothing",
         icon: "scratch",
     },
 ];
@@ -187,7 +187,7 @@ export function Chooser({ canCancel, onCancel, onComplete, onError }: ChooserPro
 
     return (
         <div className="chooser">
-            <header className="chooser-header">
+            <header className="chooser-bar">
                 <div className="chooser-brand">
                     <span className="brand-mark" aria-hidden="true" />
                     <span className="wordmark">SpeakEasy</span>
@@ -200,15 +200,6 @@ export function Chooser({ canCancel, onCancel, onComplete, onError }: ChooserPro
             </header>
 
             <main className="chooser-main">
-                <div className="chooser-intro">
-                    <p className="section-label">First things first</p>
-                    <h1>What are you making?</h1>
-                    <p className="chooser-lede">
-                        Every path lands in the same place: an ordered canvas of cards, one
-                        markdown file on disk.
-                    </p>
-                </div>
-
                 <div
                     ref={doors}
                     className="doors"
@@ -225,31 +216,19 @@ export function Chooser({ canCancel, onCancel, onComplete, onError }: ChooserPro
                             onClick={() => setDoor(entry.id)}
                         >
                             <span className="door-icon" aria-hidden="true">
-                                <Icon name={entry.icon} size={22} />
+                                <Icon name={entry.icon} size={17} />
                             </span>
-                            <span className="door-title">{entry.title}</span>
-                            <span className="door-subtitle">{entry.subtitle}</span>
-                            <span className="door-hint">{entry.hint}</span>
+                            <span>
+                                <span className="door-title">{entry.title}</span>
+                                <span className="door-hint">{entry.hint}</span>
+                            </span>
                         </button>
                     ))}
                 </div>
 
                 <div ref={detail} className="chooser-detail" aria-live="polite">
-                    {door === null ? (
-                        <p className="chooser-prompt">
-                            Pick a door above. You can merge, split and reorder cards after.
-                        </p>
-                    ) : null}
-
                     {door === "deck" ? (
                         <section className="detail-panel" aria-label="Import a deck">
-                            <div className="detail-heading">
-                                <h2>Bring the speaker notes over</h2>
-                                <p>
-                                    One card per slide, title from the slide title. Empty
-                                    slides stay, so card order matches slide order.
-                                </p>
-                            </div>
                             <input
                                 ref={fileInput}
                                 type="file"
@@ -264,12 +243,10 @@ export function Chooser({ canCancel, onCancel, onComplete, onError }: ChooserPro
                                 disabled={busy}
                                 onClick={() => void pickDeck()}
                             >
-                                <Icon name="ppt" size={15} />
                                 {busy ? "Reading slides…" : "Choose a .pptx…"}
                             </button>
                             <p className="detail-note">
-                                You will get a summary you can act on: slides, how many have
-                                notes, how many are empty.
+                                Empty slides stay, so card order matches slide order.
                             </p>
                         </section>
                     ) : null}
@@ -279,7 +256,7 @@ export function Chooser({ canCancel, onCancel, onComplete, onError }: ChooserPro
                             <div className="notes-layout">
                                 <div className="notes-source">
                                     <label className="section-label" htmlFor="notes-paste">
-                                        Paste your notes
+                                        Notes
                                     </label>
                                     <textarea
                                         id="notes-paste"
@@ -295,9 +272,7 @@ export function Chooser({ canCancel, onCancel, onComplete, onError }: ChooserPro
                                 </div>
 
                                 <fieldset className="split-panel">
-                                    <legend className="section-label">
-                                        How should it split?
-                                    </legend>
+                                    <legend className="section-label">Split</legend>
                                     {SPLIT_RULES.map((option) => (
                                         <label
                                             key={option.value}
@@ -311,66 +286,55 @@ export function Chooser({ canCancel, onCancel, onComplete, onError }: ChooserPro
                                                 onChange={() => setRule(option.value)}
                                             />
                                             <span className="split-label">{option.label}</span>
-                                            <span className="split-detail">{option.detail}</span>
                                             <span className="split-count">
                                                 {counts[option.value]}
                                             </span>
                                         </label>
                                     ))}
-                                    <p className="split-footnote" aria-live="polite">
-                                        {cards.length === 0
-                                            ? "No cards yet"
-                                            : `${cards.length} card${cards.length === 1 ? "" : "s"} with this rule`}
-                                    </p>
                                 </fieldset>
                             </div>
 
                             {cards.length > 0 ? (
-                                <div className="split-preview">
-                                    <p className="section-label">Proposed cards</p>
-                                    <ol>
-                                        {cards.slice(0, 6).map((card, index) => {
-                                            const summary = cardSummary({
-                                                id: String(index),
-                                                title: card.title,
-                                                body: card.body,
-                                            });
-                                            return (
-                                                <li key={`${index}-${summary.text}`}>
-                                                    <span className="preview-index">
-                                                        {String(index + 1).padStart(2, "0")}
-                                                    </span>
-                                                    <span
-                                                        className={
-                                                            summary.untitled
-                                                                ? "untitled"
-                                                                : undefined
-                                                        }
-                                                    >
-                                                        {summary.text}
-                                                    </span>
-                                                </li>
-                                            );
-                                        })}
-                                    </ol>
-                                    {cards.length > 6 ? (
-                                        <p className="preview-more">
-                                            and {cards.length - 6} more
-                                        </p>
+                                <ol className="split-preview">
+                                    {cards.slice(0, 4).map((card, index) => {
+                                        const summary = cardSummary({
+                                            id: String(index),
+                                            title: card.title,
+                                            body: card.body,
+                                        });
+                                        return (
+                                            <li key={`${index}-${summary.text}`}>
+                                                <span className="preview-index">
+                                                    {index + 1}
+                                                </span>
+                                                <span
+                                                    className={
+                                                        summary.untitled
+                                                            ? "untitled"
+                                                            : undefined
+                                                    }
+                                                >
+                                                    {summary.text}
+                                                </span>
+                                            </li>
+                                        );
+                                    })}
+                                    {cards.length > 4 ? (
+                                        <li className="preview-more">
+                                            and {cards.length - 4} more
+                                        </li>
                                     ) : null}
-                                </div>
+                                </ol>
                             ) : null}
 
                             <div className="detail-actions">
-                                <label className="name-field">
-                                    <span className="section-label">Deck name</span>
-                                    <input
-                                        className="text-field"
-                                        value={deckName}
-                                        placeholder="From my notes"
-                                        onChange={(event) => setDeckName(event.target.value)}
-                                    />
-                                </label>
+                                <input
+                                    className="text-field"
+                                    aria-label="Deck name"
+                                    value={deckName}
+                                    placeholder="Deck name"
+                                    onChange={(event) => setDeckName(event.target.value)}
+                                />
                                 <button
                                     type="button"
                                     className="button primary"
@@ -378,7 +342,7 @@ export function Chooser({ canCancel, onCancel, onComplete, onError }: ChooserPro
                                     onClick={() => void buildFromNotes()}
                                 >
                                     {busy
-                                        ? "Building cards…"
+                                        ? "Building…"
                                         : `Create ${cards.length || ""} card${cards.length === 1 ? "" : "s"}`}
                                 </button>
                             </div>
@@ -387,18 +351,11 @@ export function Chooser({ canCancel, onCancel, onComplete, onError }: ChooserPro
 
                     {door === "scratch" ? (
                         <section className="detail-panel" aria-label="Start from scratch">
-                            <div className="detail-heading">
-                                <h2>One blank card</h2>
-                                <p>
-                                    Nothing to import. The canvas starts with one beat you can
-                                    fill in now.
-                                </p>
-                            </div>
-                            <label className="name-field">
-                                <span className="section-label">Deck name</span>
+                            <div className="detail-actions">
                                 <input
                                     data-autofocus
                                     className="text-field"
+                                    aria-label="Deck name"
                                     value={deckName}
                                     placeholder="Untitled deck"
                                     onChange={(event) => setDeckName(event.target.value)}
@@ -406,26 +363,19 @@ export function Chooser({ canCancel, onCancel, onComplete, onError }: ChooserPro
                                         if (event.key === "Enter") void buildFromScratch();
                                     }}
                                 />
-                            </label>
-                            <button
-                                type="button"
-                                className="button primary"
-                                disabled={busy}
-                                onClick={() => void buildFromScratch()}
-                            >
-                                <Icon name="plus" size={14} />
-                                {busy ? "Building…" : "Create canvas"}
-                            </button>
+                                <button
+                                    type="button"
+                                    className="button primary"
+                                    disabled={busy}
+                                    onClick={() => void buildFromScratch()}
+                                >
+                                    {busy ? "Building…" : "Create"}
+                                </button>
+                            </div>
                         </section>
                     ) : null}
                 </div>
             </main>
-
-            <footer className="chooser-footer">
-                <span className="chooser-note">
-                    Cards are markdown on disk. Plain text, greppable, editable anywhere.
-                </span>
-            </footer>
         </div>
     );
 }

@@ -10,6 +10,7 @@
 // import time.
 
 import { parseDeck, serializeDeck } from "./document";
+import { mockPreview } from "./mockPreview";
 
 // MARK: Wire values
 
@@ -473,80 +474,6 @@ function wrapText(text: string, width: number): string[] {
     return lines;
 }
 
-/**
- * A believable stand-in for the Swift renderer. Same dark pane, same type
- * scale, so browser review looks like the product without pretending to be
- * the real renderer. Only the mock uses this.
- */
-function mockPreview(card: Card, width: number): string {
-    const height = Math.round(width * 0.62);
-    const title = card.title.trim();
-    const bodyLines = card.body
-        .split("\n")
-        .flatMap((line) => {
-            const clean = line
-                .replace(/^#{1,3}\s+/, "")
-                .replace(/^>\s?/, "")
-                .replace(/^[-*]\s+/, "• ")
-                .replace(/^(\d+)\.\s+/, "$1. ")
-                .replace(/\*\*(.+?)\*\*/g, "$1")
-                .replace(/\*(.+?)\*/g, "$1")
-                .replace(/`([^`]+)`/g, "$1")
-                .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
-            if (!clean.trim()) return [""];
-            return wrapText(clean, Math.round(width / 10.2));
-        })
-        .slice(0, 9);
-
-    const titleLines = title ? wrapText(title, Math.round(width / 6.4)) : [];
-    const parts: string[] = [];
-    parts.push(
-        `<svg xmlns="http://www.w3.org/2000/svg" width="${width * 2}" height="${height * 2}" viewBox="0 0 ${width} ${height}">`,
-        `<defs><linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">`,
-        `<stop offset="0" stop-color="#232833"/><stop offset="1" stop-color="#1a1e25"/>`,
-        `</linearGradient></defs>`,
-        `<rect width="${width}" height="${height}" rx="12" fill="url(#glass)"/>`,
-        `<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="11.5" fill="none" stroke="#ffffff" stroke-opacity="0.10"/>`,
-        `<rect x="${width * 0.1}" y="${height * 0.1}" width="20" height="2" rx="1" fill="#8fae63"/>`,
-    );
-
-    let y = height * 0.1 + 12;
-    if (titleLines.length) {
-        y += 10;
-        for (const line of titleLines.slice(0, 2)) {
-            parts.push(
-                `<text x="${width * 0.1}" y="${y}" fill="#f3f1ea" font-family="IBM Plex Serif, Georgia, serif" font-size="${Math.max(14, width * 0.055)}" font-weight="600">${escapeXML(line)}</text>`,
-            );
-            y += Math.max(18, width * 0.072);
-        }
-        y += 5;
-    }
-
-    if (!title && bodyLines.every((line) => !line)) {
-        parts.push(
-            `<text x="${width * 0.1}" y="${Math.max(y + 6, height * 0.52)}" fill="#767d86" font-family="-apple-system, system-ui, sans-serif" font-size="${Math.max(10, width * 0.036)}" font-style="italic">Empty card</text>`,
-        );
-    } else {
-        for (const line of bodyLines) {
-            if (y > height - 18) {
-                parts.push(
-                    `<text x="${width * 0.1}" y="${height - 12}" fill="#767d86" font-family="-apple-system, system-ui, sans-serif" font-size="8">scrolls on the pane</text>`,
-                );
-                break;
-            }
-            if (line) {
-                parts.push(
-                    `<text x="${width * 0.1}" y="${y}" fill="#e6e3da" font-family="-apple-system, system-ui, sans-serif" font-size="${Math.max(8, width * 0.032)}">${escapeXML(line)}</text>`,
-                );
-            }
-            y += Math.max(11, width * 0.04);
-        }
-    }
-
-    parts.push("</svg>");
-    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(parts.join(""))}`;
-}
-
 class MockTransport implements Transport {
     private snapshot: Snapshot = {
         revision: 7,
@@ -991,8 +918,14 @@ class MockTransport implements Transport {
                         "That card is no longer in the deck.",
                     );
                 }
+                const index = this.snapshot.deck.cards.findIndex(
+                    (entry) => entry.id === card.id,
+                );
                 return this.success(request, {
-                    path: mockPreview(card, Math.max(160, width)),
+                    path: mockPreview(card, Math.max(160, width), {
+                        index: Math.max(0, index),
+                        total: this.snapshot.deck.cards.length,
+                    }),
                 });
             }
 

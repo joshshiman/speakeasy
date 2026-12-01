@@ -14,7 +14,7 @@ export const SPLIT_RULES: {
 }[] = [
     {
         value: "separator",
-        label: "By ---",
+        label: "By separator",
         detail: "Already separated",
     },
     {
