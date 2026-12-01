@@ -84,18 +84,13 @@ public enum CommandName: String, Codable, Sendable, CaseIterable {
 
 /// A card's slice of the document source.
 ///
+/// One type, not two: the parser produces these and the wire carries them, so
+/// there is no place for the two to drift apart.
+///
 /// Offsets are **UTF-16 code units**, matching JavaScript string indexing and
 /// `textarea.selectionStart` — not `Character` counts, which would drift by one
 /// at the first flag emoji.
-public struct CardSpan: Codable, Equatable, Sendable {
-    public var start: Int
-    public var end: Int
-
-    public init(start: Int, end: Int) {
-        self.start = start
-        self.end = end
-    }
-}
+public typealias CardSpan = CardMarkdown.CardSpan
 
 public struct BridgeRequest: Codable, Equatable, Sendable {
     public var id: Int
