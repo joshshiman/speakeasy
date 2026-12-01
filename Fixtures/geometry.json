@@ -1,0 +1,98 @@
+{
+  "_provenance": {
+    "what": "v1 pane geometry, captured by running v1's own code. The rewrite must reproduce every number here exactly; if it does not, the pane moved.",
+    "captured": "2026-12-01",
+    "machine": "MacBook Pro, built-in Retina display, 1470 x 956 pt logical (2940 x 1912 px at 2x)",
+    "method": [
+      "ScreenMetrics came from a throwaway swiftc program printing NSScreen.frame, visibleFrame, safeAreaInsets.top, auxiliaryTopLeftArea and auxiliaryTopRightArea for NSScreen.main.",
+      "The frames came from compiling v1's unmodified Sources/Model.swift + Sources/Pane.swift with a small main in a temp dir and calling PaneController.bottomFrame(), underCameraFrame() and clamped() directly.",
+      "The arrangements came from the same build, with Pane.swift copied to the temp dir and two probe-only accessors appended (headingLabel.frame, dots.frame, bodyView.frame, plus one print of the auto-fit loop's local headerH/flanks/notchInset). layoutAndRender() was then run with the window set to each frame. No v1 behaviour was changed to measure it.",
+      "Theme inputs were pinned before measuring so the numbers do not depend on this machine's UserDefaults: padding 20, fontSize 17, minFontSize 11, autoFit on, system font, medium weight, corner 22, lineSpacing 0.16, paraSpacing 0.26."
+    ],
+    "notMachineSpecific": "Nothing in v1's geometry is hardcoded per model: the notch comes from safeAreaInsets plus the two auxiliary areas, so these numbers are a snapshot, not a rule.",
+    "titleHeight": "The arrangement cases below record the title text height (ceil(ascender - descender) of the heading font at the size the auto-fit loop settled on), which is what PaneLayout.arrangement takes. v1's stacked branch adds 5pt to it for the header row; PaneLayout does the same, so titleHeight here is the bare font height.",
+    "untitledBottom": "titleHeight 0 means the card has no title. v1 then drops the header row, and the body region starts level with the dots rather than below them. Preserved on purpose: the fixture is meant to catch drift, not to relitigate v1."
+  },
+
+  "screen": {
+    "frame": { "x": 0, "y": 0, "width": 1470, "height": 956 },
+    "visibleFrame": { "x": 0, "y": 0, "width": 1470, "height": 923 },
+    "safeAreaTop": 32,
+    "auxiliaryTopLeft": { "x": 0, "y": 924, "width": 646, "height": 32 },
+    "auxiliaryTopRight": { "x": 825, "y": 924, "width": 645, "height": 32 }
+  },
+
+  "notch": { "x": 646, "y": 924, "width": 179, "height": 32 },
+
+  "frames": {
+    "bottom": { "x": 275, "y": 40, "width": 920, "height": 170 },
+    "underCamera": { "x": 426, "y": 774, "width": 619, "height": 182 },
+    "bottomClamped": { "x": 275, "y": 40, "width": 920, "height": 170 },
+    "underCameraClamped": { "x": 426, "y": 774, "width": 619, "height": 182 },
+    "derivation": {
+      "bottom": "width = min(920, 1470 * 0.66 = 970.2) = 920; x = 735 - 460 = 275; y = 0 + 40; height 170",
+      "underCamera": "width = min(max(179 + 440 = 619, 560), 1470 * 0.62 = 911.4) = 619; height = 150 + 32 = 182; x = 735.5 - 309.5 = 426; y = 956 - 182 = 774"
+    }
+  },
+
+  "bites": {
+    "underCamera": { "x": 220, "y": 150, "width": 175, "height": 32 },
+    "bottom": null,
+    "derivation": "x = notch.minX 646 - frame.minX 426 = 220; y = frame.height 182 - notch.height 32 = 150; width = notch.width 179 - 4 = 175. The bottom frame is 40pt off the floor, so it never bites."
+  },
+
+  "arrangements": [
+    {
+      "name": "underCameraFlank",
+      "note": "The real under-camera pane. 220 - 20 = 200pt of strip left of the housing and 619 - 20 - 395 = 204pt right, so flank mode. Title and dots share the notch row and the body gains the whole header's height.",
+      "contentSize": { "width": 619, "height": 182 },
+      "padding": 20,
+      "titleHeight": 22,
+      "dotsWidth": 25,
+      "bite": { "x": 220, "y": 150, "width": 175, "height": 32 },
+      "mode": "flank",
+      "titleRect": { "x": 20, "y": 155, "width": 190, "height": 22 },
+      "dotsRect": { "x": 574, "y": 160, "width": 25, "height": 12 },
+      "bodyRect": { "x": 20, "y": 8, "width": 579, "height": 138 }
+    },
+    {
+      "name": "narrowTopFlushStacked",
+      "note": "The same top edge and the same housing, but a 320pt-wide pane: 46 - 20 = 26pt of strip is not enough for the title, so v1 falls back to stacked. Body loses the header row plus 4pt.",
+      "contentSize": { "width": 320, "height": 182 },
+      "padding": 20,
+      "titleHeight": 23,
+      "dotsWidth": 25,
+      "bite": { "x": 46, "y": 150, "width": 175, "height": 32 },
+      "mode": "stacked",
+      "titleRect": { "x": 20, "y": 102, "width": 243, "height": 28 },
+      "dotsRect": { "x": 275, "y": 110, "width": 25, "height": 12 },
+      "bodyRect": { "x": 20, "y": 8, "width": 280, "height": 90 }
+    },
+    {
+      "name": "bottomStacked",
+      "note": "The default pane on this machine. No housing, so no inset and no bite.",
+      "contentSize": { "width": 920, "height": 170 },
+      "padding": 20,
+      "titleHeight": 23,
+      "dotsWidth": 25,
+      "bite": null,
+      "mode": "stacked",
+      "titleRect": { "x": 20, "y": 122, "width": 843, "height": 28 },
+      "dotsRect": { "x": 875, "y": 130, "width": 25, "height": 12 },
+      "bodyRect": { "x": 20, "y": 8, "width": 880, "height": 110 }
+    },
+    {
+      "name": "untitledBottom",
+      "note": "No title: header row collapses to the dots' own 12pt and the body starts at the top inset, level with the dots.",
+      "contentSize": { "width": 920, "height": 170 },
+      "padding": 20,
+      "titleHeight": 0,
+      "dotsWidth": 5,
+      "bite": null,
+      "mode": "stacked",
+      "titleRect": { "x": 20, "y": 138, "width": 863, "height": 12 },
+      "dotsRect": { "x": 895, "y": 138, "width": 5, "height": 12 },
+      "bodyRect": { "x": 20, "y": 8, "width": 880, "height": 142 }
+    }
+  ]
+}
