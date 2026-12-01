@@ -53,7 +53,26 @@ final class PaneGlassView: NSView {
     }
 
     var tint: NSColor = .clear {
-        didSet { tintView.layer?.backgroundColor = tint.cgColor }
+        didSet {
+            tintView.layer?.backgroundColor = tint.cgColor
+            // On macOS 26 the tint belongs *inside* the glass, not on top of it.
+            // `NSGlassEffectView.tintColor` lets the system composite the colour
+            // into the material, so the refraction survives; a translucent view
+            // above it is only ever a film.
+            if #available(macOS 26.0, *), let glass = material as? NSGlassEffectView {
+                glass.tintColor = tint
+            }
+        }
+    }
+
+    /// True when the system draws the glass itself.
+    ///
+    /// When it does, none of our surface layers should be added: the system
+    /// supplies its own tint and its own specular highlights, and a hand-drawn
+    /// highlight on top of a real one reads as a seam.
+    private var usesNativeGlass: Bool {
+        if #available(macOS 26.0, *) { return material is NSGlassEffectView }
+        return false
     }
 
     var radius: CGFloat = 22 {
@@ -100,6 +119,15 @@ final class PaneGlassView: NSView {
         ]
         layer?.addSublayer(specular)
 
+        // Real Liquid Glass already has its tint and its highlights. Layering
+        // ours over it would flatten the refraction back into a slab, which is
+        // the exact complaint this file exists to fix.
+        if usesNativeGlass {
+            tintView.isHidden = true
+            bottomShade.isHidden = true
+            specular.isHidden = true
+        }
+
         applyRadius()
     }
 
@@ -137,6 +165,18 @@ final class PaneGlassView: NSView {
 
     var materialIsVisible: Bool {
         !material.isHidden && material.superview != nil && material.frame.width > 1
+    }
+
+    /// Whether the system surface is doing the work, so the demo's diagnostic
+    /// says what is actually on screen instead of describing our own layers.
+    var usesSystemGlass: Bool { usesNativeGlass }
+
+    /// The layers we add above the material, or the system's own.
+    var overlayDescription: String {
+        if usesNativeGlass {
+            return "system highlights, tint in material via tintColor"
+        }
+        return "top highlight 0.30 → 0 by 40%, bottom shade 0.10"
     }
 
     // MARK: - Building

@@ -874,7 +874,7 @@ public final class PaneController {
                      + " tint \(format(appearance.tint.alphaComponent))"
                      + " × opacity \(format(appearance.opacity))"
                      + " = \(format(appearance.effectiveTint.alphaComponent))")
-        lines.append("specular top highlight 0.30 → 0 by 40%, bottom shade 0.10, hairline \(appearance.hairlineColor == nil ? "off" : "on")")
+        lines.append("surface \(glass.overlayDescription); hairline \(appearance.hairlineColor == nil ? "off" : "on")")
         lines.append(contentsOf: surfaceChecks())
         lines.append("content height maxScroll \(maxScroll) overflow \(rendered?.overflow ?? false)"
                      + " handles \(handlesVisible ? "up" : "hidden")")
