@@ -1,0 +1,9 @@
+# Deliberately minimal. Every rule listed is a fix for something already
+# inconsistent in the tree; nothing here reformats a file wholesale, because a
+# formatting-only commit buries the change it sits next to.
+--swiftversion 5.9
+--indent 4
+--maxwidth 110
+--linebreaks lf
+--trimwhitespace always
+--rules redundantParens,trailingCommas

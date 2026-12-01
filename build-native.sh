@@ -15,4 +15,5 @@ swiftc -O \
    "$ROOT/Sources/Pane.swift" \
    "$ROOT/Sources/PowerPoint.swift" \
    "$ROOT/app/native/main.swift"
+mkdir -p "$ROOT/app/src-tauri/resources"
 cp "$OUT/speakeasy-native" "$ROOT/app/src-tauri/resources/speakeasy-native"

@@ -1,2 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Binary assets: no line-ending conversion, no diff noise
+*.png binary
+*.icns binary
+*.pptx binary
+*.jpeg binary
+*.woff2 binary
