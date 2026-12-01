@@ -31,7 +31,7 @@ React is the canvas and the editor. Rust is the supervisor: it spawns the helper
 
 The wire format is one JSON object per line in each direction, with no framing header. Every request carries an `id` and gets exactly one response with that `id`. State arrives as a separate `snapshot` event, never as a command reply, and a revision number moves only when a mutation actually applied — so a rejected edit can never be mistaken for a save. `stderr` is for logs and is never parsed. Closing the helper's stdin means the editor is gone, which is its signal to save and exit.
 
-`PROTOCOL.md` has the whole contract: all seventeen commands, the events, the snapshot shape, the error codes and the shutdown handshake.
+`PROTOCOL.md` has the whole contract: all eighteen commands, the events, the snapshot shape, the error codes and the shutdown handshake.
 
 ## Build
 

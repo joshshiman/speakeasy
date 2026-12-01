@@ -77,8 +77,24 @@ public enum CommandName: String, Codable, Sendable, CaseIterable {
     case newDeck           // {"name":"Notes"}
     case openDeck          // {"path":"/Users/…/Notes.md"}
     case importPowerPoint  // {"path":"/Users/…/Deck.pptx"}
+    case setDeckText       // {"text":"…"}                          the unified editor's save
     case renderPreview     // {"cardId":"…","width":420,"scale":2} → result {"path":"/tmp/…png"}
     case quit              // {}                                   save, then exit 0
+}
+
+/// A card's slice of the document source.
+///
+/// Offsets are **UTF-16 code units**, matching JavaScript string indexing and
+/// `textarea.selectionStart` — not `Character` counts, which would drift by one
+/// at the first flag emoji.
+public struct CardSpan: Codable, Equatable, Sendable {
+    public var start: Int
+    public var end: Int
+
+    public init(start: Int, end: Int) {
+        self.start = start
+        self.end = end
+    }
 }
 
 public struct BridgeRequest: Codable, Equatable, Sendable {
@@ -180,6 +196,13 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var activeCardID: UUID?
     public var pane: PaneState
     public var preferences: [String: JSONValue]
+    /// The whole deck as markdown source — exactly what is on disk, and what the
+    /// unified editor edits. Cards are derived from this text, not the other way
+    /// round, so there is one document and no second representation of it.
+    public var text: String
+    /// Each card's slice of `text`, aligned by index with `deck.cards`.
+    /// UTF-16 code units, so the editor can compare against `selectionStart`.
+    public var spans: [CardSpan]
 
     public init(
         revision: Int = 0,
@@ -187,7 +210,9 @@ public struct Snapshot: Codable, Equatable, Sendable {
         deckPath: String? = nil,
         activeCardID: UUID? = nil,
         pane: PaneState = PaneState(),
-        preferences: [String: JSONValue] = [:]
+        preferences: [String: JSONValue] = [:],
+        text: String = "",
+        spans: [CardSpan] = []
     ) {
         self.revision = revision
         self.deck = deck
@@ -195,6 +220,8 @@ public struct Snapshot: Codable, Equatable, Sendable {
         self.activeCardID = activeCardID
         self.pane = pane
         self.preferences = preferences
+        self.text = text
+        self.spans = spans
     }
 
     public var activeCard: Card? { activeCardID.flatMap { deck[$0] } }

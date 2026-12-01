@@ -92,9 +92,15 @@ Paste markdown, or rich text from Notes/Docs. Then the step that makes this work
 Show the proposed split *on the canvas* before committing, with cards you can merge or split by hand. Automatic first, manual always available: **split at cursor**, **merge with next**, **new card below**.
 
 ### Daily
-Last deck opens onto the canvas. Cards are laid out in reading order, each rendered as it will appear. Click a card → it becomes the active card, and the pane follows. Double-click → focused editor: markdown source on the left, the exact mirror on the right, with a formatting toolbar (heading, bold, italic, list, quote, code) that acts on the selection.
+Last deck opens onto the canvas. Cards are laid out in reading order, each rendered as it will appear. Click a card → the unified editor scrolls to that card and puts the caret there, and the pane follows. The pane always shows the card the caret is inside.
 
-The pane follows the active card, always. No separate "current page" state to reason about.
+> **Revised after seeing it.** The first build of this gave each card its own editor — click a card, edit that card's title and body in isolation. It felt like a file manager, because it made you think in the card format instead of in prose. There is now **one unified editor** for the whole deck: a single scrollable surface holding the entire markdown source, with `---` visible as real dividers and a small gutter marker (`Card 3`) beside each. The canvas is the outline that navigates it, not a second place to type.
+
+The document is the source of truth; cards are a view of it. The editing surface is one text, the bridge carries the whole text (`setDeckText`, debounced ~400 ms), and each card's character range comes back in `spans` so clicking a card is a scroll into the text. Whichever card the caret sits in is the active card, and the pane follows at ~150 ms after the caret settles.
+
+What's kept from v1's "one page at a time": that the pane follows you. What's dropped: that the writing surface is paginated. Those were two unrelated ideas wearing one feature.
+
+The mirror on the right is the real renderer, not an approximation: the canvas shows the same `renderPreview` PNG the pane draws from.
 
 ### Present
 ⇧⌘P shows the pane on the active card. The editor stays behind it (already content-protected).
@@ -169,3 +175,5 @@ So: **the markdown/card layer gets a real contract and tests before any UI is bu
 ## Open question
 
 The canvas: **ordered flow** (cards in reading order, drag to reorder, presentation order = canvas order) or **free placement** (cards anywhere in 2D, like Freeform)? Recommendation: ordered flow. The pane advances one card at a time, so order is the product; free placement adds a spatial-memory tax and an ambiguity about what "next" means.
+
+**Tentatively decided:** ordered flow, built that way, with the question left open for a later review rather than blocking on it. If free placement is wanted after all, it becomes an *arrangement* over the same ordered list (positions stored separately, order still authoritative), not a different data model — so nothing built now is wasted.

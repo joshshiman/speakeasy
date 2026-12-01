@@ -87,6 +87,8 @@ enum ProtocolChecks {
         {"id":"11111111-1111-1111-1111-111111111111","title":"Cash application","body":"bullet"},
         {"id":"22222222-2222-2222-2222-222222222222","title":"","body":""}]},
         "deckPath":"/tmp/Notes.md","activeCardID":"11111111-1111-1111-1111-111111111111",
+        "text":"# Cash application\\n\\nbullet\\n\\n---\\n\\n",
+        "spans":[{"start":0,"end":23},{"start":25,"end":30}],
         "pane":{"visible":true,"position":0,"canScroll":false,"autoScrolling":false,
         "adjusting":false,"hasNotch":true},"preferences":{"fontSize":17}}}
         """
@@ -105,6 +107,19 @@ enum ProtocolChecks {
                      event.snapshot?.pane.position, SnapPosition.underCamera)
         checks.equal("preference round-trips as a number",
                      event.snapshot?.preferences["fontSize"]?.doubleValue, 17)
+        checks.equal("the document text is carried whole", event.snapshot?.text,
+                     "# Cash application\n\nbullet\n\n---\n\n")
+        checks.equal("one span per card, aligned by index", event.snapshot?.spans.count, 2)
+        checks.equal("first span starts at the top", event.snapshot?.spans.first?.start, 0)
+        checks.equal("second span is where the second card begins",
+                     event.snapshot?.spans.last?.end, 30)
+
+        if let text = event.snapshot?.text, let span = event.snapshot?.spans.first {
+            let utf16 = Array(text.utf16)
+            let slice = String(decoding: utf16[span.start..<span.end], as: UTF16.self)
+            checks.equal("slicing by UTF-16 offsets recovers the first card's source",
+                         slice, "# Cash application\n\nbullet")
+        }
     }
 
     private static func rejectsMalformedRequest() {

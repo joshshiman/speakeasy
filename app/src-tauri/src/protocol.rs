@@ -30,7 +30,7 @@ pub const EXIT_CHANNEL: &str = "bridge://exit";
 
 // MARK: - Commands
 
-/// The seventeen verbs. Wire names are camelCase and are the contract.
+/// The eighteen verbs. Wire names are camelCase and are the contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Command {
@@ -64,6 +64,9 @@ pub enum Command {
     OpenDeck,
     /// `path` — `.pptx` becomes one card per slide.
     ImportPowerPoint,
+    /// `text` — replaces the whole document. The unified editor's save; cards
+    /// are re-derived from the text.
+    SetDeckText,
     /// `cardId`, `width`, `scale` — writes a PNG of the card as the pane draws
     /// it; the reply's `result.path` points at it.
     RenderPreview,
@@ -72,8 +75,8 @@ pub enum Command {
 }
 
 impl Command {
-    /// All seventeen, in the order the protocol table lists them.
-    pub const ALL: [Command; 17] = [
+    /// All eighteen, in the order the protocol table lists them.
+    pub const ALL: [Command; 18] = [
         Command::Snapshot,
         Command::SetActiveCard,
         Command::UpdateCard,
@@ -89,6 +92,7 @@ impl Command {
         Command::NewDeck,
         Command::OpenDeck,
         Command::ImportPowerPoint,
+        Command::SetDeckText,
         Command::RenderPreview,
         Command::Quit,
     ];
@@ -111,6 +115,7 @@ impl Command {
             Command::NewDeck => "newDeck",
             Command::OpenDeck => "openDeck",
             Command::ImportPowerPoint => "importPowerPoint",
+            Command::SetDeckText => "setDeckText",
             Command::RenderPreview => "renderPreview",
             Command::Quit => "quit",
         }
@@ -343,6 +348,16 @@ pub struct PaneState {
     pub has_notch: bool,
 }
 
+/// A card's slice of the document source. Offsets are UTF-16 code units,
+/// matching JavaScript string indexing and `textarea.selectionStart` — not
+/// `Character` counts, which drift at the first flag emoji.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardSpan {
+    pub start: u32,
+    pub end: u32,
+}
+
 /// The whole of what the editor renders from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -358,6 +373,12 @@ pub struct Snapshot {
     pub pane: PaneState,
     /// Open-ended by design: the helper owns which preferences exist.
     pub preferences: Map<String, Value>,
+    /// The deck as markdown source — exactly what is on disk and what the
+    /// unified editor edits. Cards are derived from this, not the other way
+    /// round.
+    pub text: String,
+    /// Each card's slice of `text`, aligned by index with `deck.cards`.
+    pub spans: Vec<CardSpan>,
 }
 
 impl Default for Snapshot {
@@ -369,6 +390,8 @@ impl Default for Snapshot {
             active_card_id: None,
             pane: PaneState::default(),
             preferences: Map::new(),
+            text: String::new(),
+            spans: Vec::new(),
         }
     }
 }
@@ -387,12 +410,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn there_are_exactly_seventeen_commands() {
-        assert_eq!(Command::ALL.len(), 17);
+    fn there_are_exactly_eighteen_commands() {
+        assert_eq!(Command::ALL.len(), 18);
         let mut names: Vec<&str> = Command::ALL.iter().map(|c| c.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 17, "command names must be unique");
+        assert_eq!(names.len(), 18, "command names must be unique");
     }
 
     #[test]
@@ -503,7 +526,7 @@ mod tests {
 
     #[test]
     fn a_full_snapshot_parses() {
-        let wire = r#"{
+        let wire = r##"{
             "revision": 13,
             "deck": {
                 "name": "Q3 demo",
@@ -513,9 +536,11 @@ mod tests {
             },
             "deckPath": "/Users/joshua/Documents/SpeakEasy Notes/Notes.md",
             "activeCardID": "11111111-1111-1111-1111-111111111111",
+            "text": "# Cash application\n\n- Invoice arrives as PDF\n",
+            "spans": [{"start": 0, "end": 38}],
             "pane": {"visible": true, "position": 1, "canScroll": false, "autoScrolling": false, "adjusting": false, "hasNotch": true},
             "preferences": {"fontSize": 17, "tintAlpha": 0.78, "autoFit": true}
-        }"#;
+        }"##;
         let snapshot: Snapshot = serde_json::from_str(wire).unwrap();
         assert_eq!(snapshot.revision, 13);
         assert_eq!(snapshot.deck.cards.len(), 1);
@@ -523,10 +548,43 @@ mod tests {
         assert_eq!(snapshot.pane.position, 1);
         assert!(snapshot.pane.has_notch);
         assert_eq!(snapshot.preferences["tintAlpha"], json!(0.78));
+        assert_eq!(snapshot.text, "# Cash application\n\n- Invoice arrives as PDF\n");
+        assert_eq!(snapshot.spans, vec![CardSpan { start: 0, end: 38 }]);
         assert_eq!(
             snapshot.index_of("11111111-1111-1111-1111-111111111111"),
             Some(0)
         );
+    }
+
+    #[test]
+    fn spans_slice_the_document_text_and_stay_aligned_with_the_cards() {
+        let wire = r##"{
+            "revision": 1,
+            "deck": {"name": "d", "cards": [
+                {"id": "A", "title": "One", "body": ""},
+                {"id": "B", "title": "", "body": "two ✓"}
+            ]},
+            "text": "# One\n\n---\n\ntwo ✓",
+            "spans": [{"start": 0, "end": 5}, {"start": 12, "end": 17}]
+        }"##;
+        let snapshot: Snapshot = serde_json::from_str(wire).unwrap();
+        assert_eq!(snapshot.spans.len(), snapshot.deck.cards.len());
+
+        let utf16: Vec<u16> = snapshot.text.encode_utf16().collect();
+        for (index, span) in snapshot.spans.iter().enumerate() {
+            let slice = String::from_utf16(&utf16[span.start as usize..span.end as usize]).unwrap();
+            let card = &snapshot.deck.cards[index];
+            // The fragment re-parses to the same title and body once the
+            // `# ` prefix and surrounding edges are accounted for.
+            let expected = if card.title.is_empty() {
+                card.body.clone()
+            } else if card.body.is_empty() {
+                format!("# {}", card.title)
+            } else {
+                format!("# {}\n\n{}", card.title, card.body)
+            };
+            assert_eq!(slice, expected, "span {index} does not cover its card");
+        }
     }
 
     #[test]

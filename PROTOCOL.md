@@ -53,6 +53,8 @@ Error codes: `unknownCommand`, `missingArgument`, `cardNotFound`, `staleRevision
   },
   "deckPath": "/Users/joshua/Documents/SpeakEasy Notes/Notes.md",
   "activeCardID": "11111111-1111-1111-1111-111111111111",
+  "text": "# Cash application\n\n- Invoice arrives as PDF\n",
+  "spans": [{"start": 0, "end": 39}],
   "pane": {
     "visible": true, "position": 0, "canScroll": false,
     "autoScrolling": false, "adjusting": false, "hasNotch": true
@@ -63,9 +65,13 @@ Error codes: `unknownCommand`, `missingArgument`, `cardNotFound`, `staleRevision
 
 `position` is the v1 raw value: `0` under camera, `1` bottom, `2` custom.
 
+`text` is the deck as markdown source — the document the unified editor edits, and exactly what is on disk. Cards are **derived** from it. `spans` is aligned by index with `deck.cards`; each is that card's character range in `text`.
+
+Span offsets are **UTF-16 code units**, not `Character` counts. The consumer is a JavaScript `textarea`, where `selectionStart` and `slice` count UTF-16 units; a grapheme-based offset would drift by one at the first flag emoji, and these are speaker notes.
+
 ## Commands
 
-Seventeen, named. Arguments are always an object.
+Eighteen, named. Arguments are always an object.
 
 | Command | Args | Effect |
 | --- | --- | --- |
@@ -84,8 +90,13 @@ Seventeen, named. Arguments are always an object.
 | `newDeck` | `name` | creates and focuses a new deck |
 | `openDeck` | `path` | opens an existing markdown file |
 | `importPowerPoint` | `path` | `.pptx` → one card per slide |
+| `setDeckText` | `text` | replaces the whole document; cards are re-derived |
 | `renderPreview` | `cardId`, `width`, `scale` | writes a PNG of the card **as the pane draws it**; `result.path` |
 | `quit` | — | save, exit 0 |
+
+### One document, two views
+
+The document (`text`) is the single source of truth. The canvas and the pane are views of its cards, and the unified editor is the only thing that writes prose. `setDeckText` replaces the whole document — the editor debounces it at ~400 ms and flushes before any navigation. `updateCard` survives for the few programmatic edits (renaming a card from the canvas), where touching one card is clearer than rewriting the file.
 
 ### Why `renderPreview` exists
 
